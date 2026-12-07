@@ -62,6 +62,7 @@ namespace LaserGRBL.RasterConverter
 
 			CBLaserON.Items.Add(LaserOptions[0]);
 			CBLaserON.Items.Add(LaserOptions[1]);
+			InitSizePresets(); // TTS-5S Pro: size preset menu
 		}
 
 		private void AssignMinMaxLimit()

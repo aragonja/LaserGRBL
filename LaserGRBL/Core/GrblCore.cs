@@ -1286,7 +1286,7 @@ namespace LaserGRBL
 		{
 			try
 			{
-				if (CanSendFile)
+				if (CanSendFile && LaserExtras.AllowRun(parent)) // TTS-5S Pro: work-area limit check
 				{
 					mDoingSend = true;
 

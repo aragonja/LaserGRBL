@@ -289,6 +289,8 @@ namespace LaserGRBL.UserControls
 				OpenGL.ClearColor(mBackgroundColor.R, mBackgroundColor.G, mBackgroundColor.B, mBackgroundColor.A);
 				OpenGL.Clear(OpenGL.GL_COLOR_BUFFER_BIT | OpenGL.GL_DEPTH_BUFFER_BIT | OpenGL.GL_STENCIL_BUFFER_BIT);
 				CheckError(OpenGL, "Clear");
+				// TTS-5S Pro: print-plate (work area / table) behind the grid
+				LaserExtras.DrawPlate(OpenGL, Core, mBackgroundColor.R, mBackgroundColor.G, mBackgroundColor.B);
 				// render grid
 				mGrid.ControlWidth = Width;
 				mGrid.TicksColor = mTicksColor;
