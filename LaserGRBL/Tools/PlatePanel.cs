@@ -85,7 +85,7 @@ namespace LaserGRBL
 		private readonly Timer tick = new Timer();
 
 		private Brush hudBrush = new SolidBrush(Theme.Dim), textBrush = new SolidBrush(Theme.Text);
-		private bool hasDesign, dirty = true, updating;
+		private bool hasDesign, dirty = true, updating, noInk;
 		private RectangleF orig, rect;
 		private readonly List<PointF[]> strokes = new List<PointF[]>();
 		private bool outsideMaterial;
@@ -603,7 +603,7 @@ rect = orig;
 			try
 			{
 				float k = Math.Max(0.5f, Math.Min(8f, 1800f / Math.Max(orig.Width, orig.Height)));
-				srcK = k; simDirty = true; detSpacing = 0;
+				srcK = k; simDirty = true; detSpacing = 0; noInk = true; int drawn = 0;
 				HashSet<int> rowsY = new HashSet<int>();
 				int bw = (int)Math.Ceiling(orig.Width * k) + 2, bh = (int)Math.Ceiling(orig.Height * k) + 2;
 				Bitmap bmp = new Bitmap(bw, bh, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
@@ -629,10 +629,11 @@ rect = orig;
 						float lvl = sv < 0 ? 1f : Math.Min(1f, sv / maxS);
 						int pi = Math.Max(0, Math.Min(pens.Length - 1, (int)(lvl * (pens.Length - 1))));
 						if (Math.Abs(y0 - py) < 0.0005f && Math.Abs(x - px) > 0.0005f && rowsY.Count < 20000) rowsY.Add((int)Math.Round(y0 * 1000));
-						g.DrawLine(pens[pi], (px - orig.X) * k + 1, (top - py) * k + 1, (x - orig.X) * k + 1, (top - y0) * k + 1);
+						g.DrawLine(pens[pi], (px - orig.X) * k + 1, (top - py) * k + 1, (x - orig.X) * k + 1, (top - y0) * k + 1); drawn++;
 					}
 				}
 				foreach (Pen pn in pens) pn.Dispose();
+				noInk = drawn == 0;
 				designBmp = bmp;
 				if (rowsY.Count >= 5)
 				{
@@ -644,7 +645,7 @@ rect = orig;
 					if (detSpacing >= 0.02f && detSpacing <= 2f) nLine.Value = (decimal)Math.Round(detSpacing, 2);
 				}
 			}
-			catch { if (designBmp != null) { designBmp.Dispose(); designBmp = null; } }
+			catch { if (designBmp != null) { designBmp.Dispose(); designBmp = null; } noInk = true; }
 		}
 
 		private bool LoadDesign()
@@ -911,6 +912,12 @@ rect = orig;
 					g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
 					g.DrawImage(shown, new RectangleF(-dw / 2, -dh / 2, dw, dh), new RectangleF(1, 1, shown.Width - 2, shown.Height - 2), GraphicsUnit.Pixel);
 					g.Restore(gs);
+				}
+				if (shown == null || noInk)
+				{
+					PointF cm = ToScr(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
+					using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+						g.DrawString("No picture to show here.\nThe job has no laser-on moves,\nor the preview could not be drawn.", Font, textBrush, cm.X, cm.Y, sf);
 				}
 				PointF[] cw = Corners();
 				PointF[] cs2 = new PointF[4];
