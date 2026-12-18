@@ -117,7 +117,8 @@ namespace LaserGRBL
 			PreviewForm.SetCore(Core);
 			ConnectionForm.SetCore(Core);
 			JogForm.SetCore(Core);
-			LaserExtras.Attach(this, Core, StatusBar, MnGrbl); // TTS-5S Pro extras
+			LaserExtras.Attach(this, Core, StatusBar, MnGrbl);
+			Workbench.Attach(this, Core); // TTS-5S Pro extras
 
 			GitHub.NewVersion += GitHub_NewVersion;
 

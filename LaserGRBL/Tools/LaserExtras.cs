@@ -156,7 +156,7 @@ namespace LaserGRBL
 				new ToolStripSeparator(),
 				Heading("JOB POWER OVERRIDE"), tbPowerHost, lblPower, btnPower100,
 				new ToolStripSeparator(),
-				Heading("WORK AREA"), btnPlace, ddCal, btnRecall, btnSafe, btnTrace, btnOrigin, lblArea,
+				Heading("WORK AREA"), ddCal, btnRecall, btnSafe, btnTrace, btnOrigin, lblArea,
 				new ToolStripSeparator(),
 				Heading("GAMEPAD"), ddStep, lblPad, lblPadHelp1, lblPadHelp2
 			});
@@ -283,18 +283,13 @@ namespace LaserGRBL
 			ToolStripMenuItem miDefaults = new ToolStripMenuItem("TTS-5S Pro defaults...");
 			miDefaults.Click += delegate { ApplyDefaults(form); };
 
-			ToolStripMenuItem miBar = new ToolStripMenuItem("Show G-code console instead of this panel");
-			miBar.CheckOnClick = true; miBar.Checked = false;
-			miBar.CheckedChanged += delegate { if (consolePanel != null) { consolePanel.Visible = miBar.Checked; bar.Visible = !miBar.Checked; } };
-
 			features.DropDownOpening += delegate { miFocus.Checked = focusOn; };
 			features.DropDownItems.AddRange(new ToolStripItem[] {
 				miFocus, miFocusPow, miTimeout, new ToolStripSeparator(),
 				miJob, miReturn, new ToolStripSeparator(),
 				miWsOpen, miWsSave, new ToolStripSeparator(),
 				miArea, miRecall, miSafe, miPlace, miText, miTrace, miClear, new ToolStripSeparator(),
-				miSpeed, miStep, miDefaults, new ToolStripSeparator(),
-				miBar
+				miSpeed, miStep, miDefaults
 			});
 
 			MenuStrip ms = grblMenu.Owner as MenuStrip;
@@ -378,7 +373,17 @@ namespace LaserGRBL
 		}
 
 		// After a restart: the head sits on the outer bottom-left corner; the saved size is rebuilt from there.
-		private static void RecallSavedArea()
+		// hands the machine panel to the workbench's sidebar
+		internal static ToolStrip ReleaseBar()
+		{
+			if (bar == null) return null;
+			if (bar.Parent != null) bar.Parent.Controls.Remove(bar);
+			if (consolePanel != null) consolePanel.Visible = true;
+			bar.Dock = DockStyle.Fill; bar.Visible = true;
+			return bar;
+		}
+
+		internal static void RecallSavedArea()
 		{
 			if (!WorkArea.HasSaved) { MessageBox.Show(mainForm, "Nothing saved yet. Calibrate the four corners once (Work area calibration) and it is remembered.", "Recall work area"); return; }
 			if (!core.CanDoZeroing) { MessageBox.Show(mainForm, "Connect the laser and wait until it is idle first.", "Recall work area"); return; }

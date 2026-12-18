@@ -235,6 +235,8 @@
     <Compile Include="Tools\Application.cs" />
     <Compile Include="Tools\LaserExtras.cs" />
     <Compile Include="Tools\WorkArea.cs" />
+    <Compile Include="Tools\Theme.cs" />
+    <Compile Include="Tools\Workbench.cs" />
     <Compile Include="Tools\TextForm.cs">
       <SubType>Form</SubType>
     </Compile>
