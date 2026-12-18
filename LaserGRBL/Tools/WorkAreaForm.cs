@@ -37,17 +37,19 @@ namespace LaserGRBL
 		{
 			core = c;
 			Text = "Work area calibration";
-			StartPosition = FormStartPosition.CenterParent;
-			FormBorderStyle = FormBorderStyle.FixedDialog;
-			MaximizeBox = MinimizeBox = false;
-			ClientSize = new Size(760, 580);
+			FormBorderStyle = FormBorderStyle.Sizable;
+			MaximizeBox = true; MinimizeBox = false;
+			StartPosition = FormStartPosition.CenterScreen;
+			AutoScroll = true; AutoScrollMinSize = new Size(760, 640);   // never cut off: small or scaled screens get scroll bars
+			Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+			ClientSize = new Size(Math.Min(760, wa.Width - 40), Math.Min(640, wa.Height - 90));
 			KeyPreview = true;
 			BackColor = ColorScheme.FormBackColor;
 			ForeColor = ColorScheme.FormForeColor;
 
 			canvas = new DoubleBufferedPanel();
 			canvas.Location = new Point(10, 10);
-			canvas.Size = new Size(430, 560);
+			canvas.Size = new Size(430, 620);
 			canvas.BackColor = Color.White;
 			canvas.BorderStyle = BorderStyle.FixedSingle;
 			canvas.Paint += PaintCanvas;
@@ -110,10 +112,10 @@ namespace LaserGRBL
 			sim.Click += delegate { Refresh2(); MessageBox.Show(this, report.Describe(), "Simulation", MessageBoxButtons.OK, report.Out ? MessageBoxIcon.Warning : MessageBoxIcon.Information); };
 
 			lblResult = new Label();
-			lblResult.Location = new Point(450, y + 80); lblResult.Size = new Size(300, 90);
+			lblResult.Location = new Point(450, y + 80); lblResult.Size = new Size(300, 160);
 			Controls.Add(lblResult);
 
-			Button close = MakeButton("Close", 650, 544, 100);
+			Button close = MakeButton("Close", 650, 604, 100);
 			close.Click += delegate { Close(); };
 			CancelButton = close;
 
@@ -150,8 +152,8 @@ namespace LaserGRBL
 		{
 			if (!WorkArea.Calibrated) { MessageBox.Show(this, "Set all four corners first.", "Work area"); return; }
 			if (core.MachineStatus != GrblCore.MacStatus.Idle) { MessageBox.Show(this, "The machine must be connected and idle.", "Work area"); return; }
-			string w = Math.Round(WorkArea.Width, 1).ToString(CultureInfo.InvariantCulture);
-			string h = Math.Round(WorkArea.Height, 1).ToString(CultureInfo.InvariantCulture);
+			string w = Math.Round(WorkArea.OuterWidth, 1).ToString(CultureInfo.InvariantCulture);
+			string h = Math.Round(WorkArea.OuterHeight, 1).ToString(CultureInfo.InvariantCulture);
 			if (MessageBox.Show(this, "Send $130=" + w + " and $131=" + h + " to the controller?\r\n(The usable size inside the safety buffer, used for the table size in LaserGRBL.)", "Work area", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
 			core.EnqueueCommand(new GrblCommand("$130=" + w));
 			core.EnqueueCommand(new GrblCommand("$131=" + h));
@@ -169,7 +171,7 @@ namespace LaserGRBL
 				lblCorner[i].Text = WorkArea.Have[i] ? string.Format(CultureInfo.InvariantCulture, "X{0:0.0}  Y{1:0.0}", WorkArea.Corner[i].X, WorkArea.Corner[i].Y) : "not set";
 			report = WorkArea.Check(core.LoadedFile, core.WorkingOffset);
 			string head = WorkArea.Calibrated ? string.Format(CultureInfo.InvariantCulture, "Outer limits {0:0.0} x {1:0.0} mm; usable {2:0.0} x {3:0.0} mm after the {4:0.#} mm buffer.\r\n", WorkArea.OuterWidth, WorkArea.OuterHeight, WorkArea.Width, WorkArea.Height, WorkArea.Buffer) : "Set all four corners to enable limit checks.\r\n";
-			lblResult.Text = head + report.Describe();
+			lblResult.Text = head + report.Describe() + "\r\n\r\nTip: once all four corners are set, press \"Write size to $130/$131\". The laser then remembers the size, and Recall area can bring it back after a restart.";
 			lblResult.ForeColor = report.Out ? Color.Firebrick : ForeColor;
 			lblGuide.Text = WorkArea.CapturePrompt;
 			lblGuide.ForeColor = WorkArea.CaptureActive ? Color.DarkOrange : ForeColor;

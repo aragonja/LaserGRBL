@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
@@ -14,7 +14,8 @@ namespace LaserGRBL
 		private static GrblCore core;
 		private static Panel topBar, progress, progressFill, rail, center, centerHead, centerBody, right, rightBody, rightTabs, drawer;
 		private static Control split, status, menu, conn, jog, preview;
-		private static TileButton btnMenu, btnGo, btnConn, btnTheme, btnDrawer;
+		private static TileButton btnMenu, btnGo, btnConn, btnTheme, btnDrawer, btnSave, btnOpen, btnHelp;
+		private static string lastKind = "?"; private static bool lastHas;
 		private static TileButton btnPlate, btn3d, btnReset, tabDesign, tabMachine;
 		private static TileButton btnFocus, btnTrace;
 		private static Label lblTitle, lblLayers;
@@ -59,12 +60,26 @@ namespace LaserGRBL
 				form.KeyDown += delegate (object s, KeyEventArgs e) { if (e.KeyCode == Keys.F10 && menu != null) { menu.Visible = !menu.Visible; e.Handled = true; } };
 				PlatePanel.StateChanged += delegate { Refresh(); };
 				Refresh();
+				form.Shown += delegate { try { if (Settings.GetObject<bool>("TTS5S.GuideAuto", true)) GuideForm.Open(form, core); } catch { } };
 			}
 			catch (Exception ex)
 			{
 				try { MessageBox.Show("The new layout could not be built, the classic window is used.\r\n" + ex.Message, "Layout"); } catch { }
 				try { if (split != null) split.Visible = true; if (menu != null) menu.Visible = true; if (topBar != null) topBar.Visible = false; if (rail != null) rail.Visible = false; if (right != null) right.Visible = false; if (center != null) center.Visible = false; if (drawer != null) drawer.Visible = false; } catch { }
 			}
+		}
+
+		// ---- called by the set-up guide and the tool tiles
+		internal static Form Main { get { return form; } }
+		internal static void DoConnect() { OnConnect(); }
+		internal static void ToggleDrawer(bool show) { if (drawer != null) { drawer.Visible = show; Refresh(); } }
+		internal static void ShowMachineTab() { ShowTab(false); }
+		internal static void ShowGuide() { GuideForm.Open(form, core); }
+		internal static void ShowDesignTab(string section)
+		{
+			ShowTab(true);
+			PlatePanel.ShowSection(section);
+			if (!PlatePanel.IsOn) PlatePanel.Toggle();
 		}
 
 		private static Control Find(string name)
@@ -91,15 +106,20 @@ namespace LaserGRBL
 
 			btnMenu = IB("menu", "", 48, 46, false, delegate { if (menu != null) menu.Visible = !menu.Visible; }, "Show or hide the classic menu bar (F10)");
 			btnMenu.Location = new Point(12, 10);
-			lblTitle = new Label(); lblTitle.Tag = "title"; lblTitle.AutoSize = false; lblTitle.Location = new Point(74, 10); lblTitle.Size = new Size(420, 46); lblTitle.TextAlign = ContentAlignment.MiddleLeft;
-			topBar.Controls.Add(btnMenu); topBar.Controls.Add(lblTitle);
+			btnSave = IB("save", "Save", 108, 46, false, delegate { PlatePanel.SaveWorkspace(); }, "Save everything on the plate (design, material, positions) as a workspace file");
+			btnSave.Location = new Point(70, 10);
+			btnOpen = IB("folder", "Open", 108, 46, false, delegate { PlatePanel.OpenWorkspace(); }, "Open a saved workspace");
+			btnOpen.Location = new Point(186, 10);
+			lblTitle = new Label(); lblTitle.Tag = "title"; lblTitle.AutoSize = false; lblTitle.Location = new Point(312, 10); lblTitle.Size = new Size(330, 46); lblTitle.TextAlign = ContentAlignment.MiddleLeft;
+			topBar.Controls.Add(btnMenu); topBar.Controls.Add(btnSave); topBar.Controls.Add(btnOpen); topBar.Controls.Add(lblTitle);
 
 			FlowLayoutPanel r = new FlowLayoutPanel(); r.Dock = DockStyle.Right; r.AutoSize = true; r.WrapContents = false; r.FlowDirection = FlowDirection.RightToLeft; r.Padding = new Padding(0, 10, 12, 0); r.Tag = "window";
 			btnGo = IB("play", "Start engraving", 220, 46, false, delegate { OnGo(); }, "Send the design to the laser and start engraving");
-			btnConn = IB("plug", "Connect", 170, 46, false, delegate { OnConnect(); }, "Connect to or disconnect from the laser");
-			btnDrawer = IB("gear", "Classic controls", 180, 46, false, delegate { drawer.Visible = !drawer.Visible; Refresh(); }, "Jog arrows, console, speed and power bars");
-			btnTheme = IB("sun", "Light", 120, 46, false, delegate { Theme.Toggle(); }, "Switch between the dark and the light look");
-			r.Controls.AddRange(new Control[] { btnGo, btnConn, btnDrawer, btnTheme });
+			btnConn = IB("plug", "Connect", 168, 46, false, delegate { OnConnect(); }, "Connect to or disconnect from the laser");
+			btnDrawer = IB("gear", "Classic", 130, 46, false, delegate { drawer.Visible = !drawer.Visible; Refresh(); }, "Jog arrows, console, speed and power bars");
+			btnTheme = IB("sun", "Light", 110, 46, false, delegate { Theme.Toggle(); }, "Switch between the dark and the light look");
+			btnHelp = IB("help", "Help", 100, 46, false, delegate { ShowGuide(); }, "Step-by-step guide: connect, set the work area, add material and a design, start");
+			r.Controls.AddRange(new Control[] { btnGo, btnConn, btnDrawer, btnTheme, btnHelp });
 			topBar.Controls.Add(r);
 		}
 
@@ -150,16 +170,16 @@ namespace LaserGRBL
 			Tool("text", "Text", delegate { TextForm.Open(form, core); }, "Add text with a font of your choice");
 			TileButton bm = Tool("board", "Material", null, "Draw the piece of wood or material you are engraving on");
 			ContextMenuStrip mm = new ContextMenuStrip(); mm.Font = new Font("Segoe UI", 11f);
-			mm.Items.Add("Rectangle (type the size)...", null, delegate { PlatePanel.MaterialRectangle(); });
-			mm.Items.Add("Outline it with the laser head", null, delegate { PlatePanel.MaterialOutline(); });
+			mm.Items.Add("Rectangle (type the size)...", null, delegate { ShowDesignTab("material"); PlatePanel.MaterialRectangle(); });
+			mm.Items.Add("Outline it with the laser head", null, delegate { ShowDesignTab("material"); PlatePanel.MaterialOutline(); });
 			bm.Click += delegate { mm.Show(bm, new Point(bm.Width, 0)); };
 
-			RailLine("PROJECT");
-			Tool("save", "Save", delegate { PlatePanel.SaveWorkspace(); }, "Save everything on the plate as a workspace file");
-			Tool("folder", "Open", delegate { PlatePanel.OpenWorkspace(); }, "Open a saved workspace");
+			RailLine("EDIT");
+			Tool("copy", "Duplicate", delegate { PlatePanel.Duplicate(); }, "Make copies of the design in a row (also: right-click the design)");
+			Tool("lines", "Line spacing", delegate { ShowDesignTab("spacing"); }, "Preview the engraving as scan lines");
 
 			RailLine("LASER");
-			btnFocus = Tool("focus", "Focus beam", delegate { LaserExtras.ToggleFocus(); Refresh(); }, "Turn on a weak beam so you can see where the laser will burn");
+			btnFocus = Tool("focus", "Focus beam", delegate { LaserExtras.ToggleFocus(); Refresh(); }, "Turn a weak beam on or off so you can see where the laser will burn. Its power is on the Machine tab.");
 			btnTrace = Tool("trace", "Trace edge", delegate { LaserExtras.TraceMaterial(); }, "Move the weak beam around the edge of your material");
 			Tool("home", "Recall area", delegate { LaserExtras.RecallSavedArea(); }, "After a restart: put the head on the bottom-left corner and restore the saved work area");
 		}
@@ -170,7 +190,7 @@ namespace LaserGRBL
 			center = new Panel(); center.Dock = DockStyle.Fill; center.Tag = "window";
 			centerHead = new Panel(); centerHead.Dock = DockStyle.Top; centerHead.Height = 56; centerHead.Tag = "window";
 			btnPlate = IB("grid", "Plate", 120, 42, false, delegate { if (!PlatePanel.IsOn) PlatePanel.Toggle(); }, "Place and move your design on the plate"); btnPlate.Location = new Point(12, 7);
-			btn3d = IB("cube", "3D preview", 150, 42, false, delegate { if (PlatePanel.IsOn) PlatePanel.Toggle(); }, "See the toolpath in 3D"); btn3d.Location = new Point(140, 7);
+			btn3d = IB("cube", "2D View", 150, 42, false, delegate { if (PlatePanel.IsOn) PlatePanel.Toggle(); }, "See the toolpath the laser will follow"); btn3d.Location = new Point(140, 7);
 			btnReset = IB("zoom", "Fit to screen", 160, 42, false, delegate { PlatePanel.ResetZoom(); }, "Zoom back out so the whole plate is visible (scroll wheel zooms)"); btnReset.Location = new Point(310, 7);
 			centerHead.Controls.AddRange(new Control[] { btnPlate, btn3d, btnReset });
 			centerBody = new Panel(); centerBody.Dock = DockStyle.Fill; centerBody.Tag = "canvas";
@@ -201,7 +221,7 @@ namespace LaserGRBL
 			side = PlatePanel.DetachSide();
 			machine = LaserExtras.ReleaseBar();
 			if (side != null) { side.Dock = DockStyle.Fill; rightBody.Controls.Add(side); }
-			if (machine != null) { machine.Dock = DockStyle.Fill; machine.Visible = false; rightBody.Controls.Add(machine); }
+			if (machine != null) { machine.Dock = DockStyle.Fill; machine.Visible = false; machine.Renderer = new ThemedStripRenderer(); machine.GripStyle = ToolStripGripStyle.Hidden; rightBody.Controls.Add(machine); }
 		}
 
 		private static void ShowTab(bool design)
@@ -215,13 +235,15 @@ namespace LaserGRBL
 		private static void DrawObject(object sender, DrawItemEventArgs e)
 		{
 			if (e.Index < 0 || e.Index >= kinds.Count) return;
-			string kind = kinds[e.Index]; bool sel = PlatePanel.SelectedKind == kind || (kind == "plate" && PlatePanel.SelectedKind == "");
+			string kind = kinds[e.Index]; int di = -1;
+			if (kind.StartsWith("design:")) { int.TryParse(kind.Substring(7), out di); kind = "design"; }
+			bool sel = kind == "design" ? (PlatePanel.SelectedKind == "design" && PlatePanel.ActiveIndex == di) : (PlatePanel.SelectedKind == kind || (kind == "plate" && PlatePanel.SelectedKind == ""));
 			Rectangle r = e.Bounds; r.Inflate(-6, -3);
 			using (Brush bg = new SolidBrush(sel ? Theme.Card : Theme.Panel)) e.Graphics.FillRectangle(bg, r);
 			if (sel) using (Brush ac = new SolidBrush(Theme.Accent)) e.Graphics.FillRectangle(ac, r.X, r.Y, 4, r.Height);
 			string title, sub, icon;
 			if (kind == "plate") { title = "Plate"; sub = WorkArea.HasSaved ? "Work area calibrated" : "Work area not calibrated yet"; icon = "grid"; }
-			else if (kind == "design") { title = PlatePanel.DesignTitle(); sub = PlatePanel.DesignSummary(); icon = "image"; }
+			else if (kind == "design") { title = PlatePanel.ItemName(di); sub = PlatePanel.ItemSummary(di); icon = "image"; }
 			else
 			{
 				title = "Work material"; icon = "board";
@@ -242,6 +264,14 @@ namespace LaserGRBL
 			int i = objects.IndexFromPoint(e.Location);
 			if (i < 0 || i >= kinds.Count) return;
 			string k = kinds[i];
+			if (k.StartsWith("design:"))
+			{
+				int di; int.TryParse(k.Substring(7), out di);
+				PlatePanel.SelectKind("design"); PlatePanel.SelectItem(di);
+				if (e.X > objects.Width - 56) PlatePanel.DeleteSelected();
+				if (!PlatePanel.IsOn) PlatePanel.Toggle();
+				Refresh(); return;
+			}
 			PlatePanel.SelectKind(k == "plate" ? "" : k);
 			if (k != "plate" && e.X > objects.Width - 56) PlatePanel.DeleteSelected();
 			if (!PlatePanel.IsOn) PlatePanel.Toggle();
@@ -268,6 +298,7 @@ namespace LaserGRBL
 			if (status != null) { status.BackColor = Theme.Window; status.ForeColor = Theme.Text; }
 			if (menu != null) Theme.Style(menu);
 			ShowTab(designTab);
+			if (machine != null) machine.Invalidate();
 			signature = "";
 			Refresh();
 		}
@@ -285,32 +316,86 @@ namespace LaserGRBL
 				btnConn.Set("plug", cn ? "Connected: " + core.MachineStatus : "Connect", "", cn);
 
 				btnTheme.Set(Theme.Dark ? "sun" : "moon", Theme.Dark ? "Light" : "Dark", "", false);
-				btnDrawer.Set("gear", drawer.Visible ? "Hide classic" : "Classic controls", "", drawer.Visible);
+				btnDrawer.Set("gear", drawer.Visible ? "Hide classic" : "Classic", "", drawer.Visible);
 
 				int target = 0, done = 0;
 				try { target = core.ProgramTarget; done = core.ProgramExecuted; } catch { }
 				int w = (core.InProgram && target > 0) ? (int)((long)progress.Width * Math.Min(done, target) / target) : 0;
 				if (progressFill.Width != w) progressFill.Width = w;
 
-				btnFocus.Active = LaserExtras.FocusIsOn; btnFocus.Invalidate();
+				btnFocus.Set("focus", LaserExtras.FocusIsOn ? "Beam ON" : "Focus beam", "", LaserExtras.FocusIsOn);
 				btnTrace.Enabled = WorkMaterial.Has;
 
 				bool des = PlatePanel.HasDesign, mat = WorkMaterial.Has;
 				string title = des ? PlatePanel.DesignTitle() : "New project";
 				if (lblTitle.Text != title) lblTitle.Text = title;
 
-				string sig = (des ? "d:" + PlatePanel.DesignTitle() + PlatePanel.DesignSummary() : "") + "|" + (mat ? "m:" + WorkMaterial.Count : "") + "|" + PlatePanel.SelectedKind + "|" + WorkArea.HasSaved;
+				string sig = (des ? "d:" + PlatePanel.ItemCount + ":" + PlatePanel.ActiveIndex + ":" + PlatePanel.DesignTitle() + PlatePanel.DesignSummary() : "") + "|" + (mat ? "m:" + WorkMaterial.Count : "") + "|" + PlatePanel.SelectedKind + "|" + WorkArea.HasSaved;
 				if (sig != signature)
 				{
-					signature = sig; kinds.Clear(); kinds.Add("plate"); if (des) kinds.Add("design"); if (mat) kinds.Add("material");
+					signature = sig; kinds.Clear(); kinds.Add("plate"); if (des) for (int di = 0; di < Math.Max(1, PlatePanel.ItemCount); di++) kinds.Add("design:" + di); if (mat) kinds.Add("material");
 					objects.BeginUpdate(); objects.Items.Clear(); foreach (string k in kinds) objects.Items.Add(k); objects.EndUpdate();
 					objects.Invalidate();
+				}
+				string kindNow = PlatePanel.SelectedKind;
+				if (kindNow != lastKind || des != lastHas)
+				{
+					lastKind = kindNow; lastHas = des;   // the settings column follows what is selected on the plate
+					PlatePanel.ShowSection(kindNow == "material" ? "material" : (des ? "design" : "intro"));
 				}
 				bool on = PlatePanel.IsOn;
 				if (btnPlate.Active != on || btn3d.Active == on) { btnPlate.Active = on; btn3d.Active = !on; btnPlate.Invalidate(); btn3d.Invalidate(); }
 				btnReset.Visible = on;
 			}
 			catch { }
+		}
+	}
+
+	// Draws the Machine tab (a classic ToolStrip) in the current theme: readable text, themed background and hover
+	internal class ThemedStripRenderer : ToolStripProfessionalRenderer
+	{
+		private class Colors : ProfessionalColorTable
+		{
+			public override Color ToolStripDropDownBackground { get { return Theme.Card; } }
+			public override Color ImageMarginGradientBegin { get { return Theme.Card; } }
+			public override Color ImageMarginGradientMiddle { get { return Theme.Card; } }
+			public override Color ImageMarginGradientEnd { get { return Theme.Card; } }
+			public override Color MenuItemSelected { get { return Theme.Hover; } }
+			public override Color MenuItemBorder { get { return Theme.Border; } }
+			public override Color MenuBorder { get { return Theme.Border; } }
+			public override Color SeparatorDark { get { return Theme.Border; } }
+			public override Color SeparatorLight { get { return Theme.Card; } }
+		}
+
+		public ThemedStripRenderer() : base(new Colors()) { RoundedEdges = false; }
+
+		protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+		{
+			using (Brush b = new SolidBrush(e.ToolStrip.IsDropDown ? Theme.Card : Theme.Panel)) e.Graphics.FillRectangle(b, e.AffectedBounds);
+		}
+		protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+		{
+			if (e.ToolStrip.IsDropDown) using (Pen p = new Pen(Theme.Border)) e.Graphics.DrawRectangle(p, 0, 0, e.ToolStrip.Width - 1, e.ToolStrip.Height - 1);
+		}
+		protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+		{
+			bool heading = e.Item is ToolStripLabel && e.Item.Font.Bold;
+			e.TextColor = !e.Item.Enabled ? Theme.Dim : (heading ? Theme.Accent : Theme.Text);
+			base.OnRenderItemText(e);
+		}
+		protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e) { e.ArrowColor = Theme.Text; base.OnRenderArrow(e); }
+		protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+		{
+			using (Pen p = new Pen(Theme.Border)) { int y = e.Item.Height / 2; e.Graphics.DrawLine(p, 6, y, e.Item.Width - 6, y); }
+		}
+		protected override void OnRenderButtonBackground(ToolStripItemRenderEventArgs e) { Hover(e); }
+		protected override void OnRenderDropDownButtonBackground(ToolStripItemRenderEventArgs e) { Hover(e); }
+		private static void Hover(ToolStripItemRenderEventArgs e)
+		{
+			if (!(e.Item.Selected || e.Item.Pressed || (e.Item is ToolStripButton && ((ToolStripButton)e.Item).Checked))) return;
+			Rectangle r = new Rectangle(1, 1, e.Item.Width - 3, e.Item.Height - 3);
+			using (Brush b = new SolidBrush(Theme.Hover)) e.Graphics.FillRectangle(b, r);
+			using (Pen p = new Pen(Theme.Border)) e.Graphics.DrawRectangle(p, r);
 		}
 	}
 }

@@ -48,6 +48,7 @@ namespace LaserGRBL
 		private static System.Windows.Forms.Timer focusOffTimer;
 		private static bool focusOn;
 		private static int tier = 1;
+		private static readonly string[] TierNames = { "Slow", "Normal", "Fast" };
 
 		public static void Attach(Form form, GrblCore c, StatusStrip mainBar, ToolStripMenuItem grblMenu)
 		{
@@ -126,10 +127,10 @@ namespace LaserGRBL
 			ddCal.DropDownItems.AddRange(new ToolStripItem[] { calManual, calGuided });
 			ToolStripButton btnPlace = new ToolStripButton("Plate view");
 			btnPlace.DisplayStyle = ToolStripItemDisplayStyle.Text;
-			btnPlace.ToolTipText = "Switch between the plate view (place design / material) and the 3D preview";
+			btnPlace.ToolTipText = "Switch between the plate view (place design / material) and the 2D view";
 			btnPlace.Click += delegate { PlatePanel.Toggle(); };
-			PlatePanel.StateChanged += delegate { btnPlace.Text = PlatePanel.IsOn ? "Switch to 3D preview" : "Switch to plate view"; };
-			btnPlace.Text = PlatePanel.IsOn ? "Switch to 3D preview" : "Switch to plate view";
+			PlatePanel.StateChanged += delegate { btnPlace.Text = PlatePanel.IsOn ? "Switch to 2D view" : "Switch to plate view"; };
+			btnPlace.Text = PlatePanel.IsOn ? "Switch to 2D view" : "Switch to plate view";
 			ToolStripButton btnRecall = new ToolStripButton("Recall work area (head at bottom-left)");
 			btnRecall.DisplayStyle = ToolStripItemDisplayStyle.Text;
 			btnRecall.ToolTipText = "After a restart: move the head to the OUTER bottom-left corner, then press this. The saved size is rebuilt from that point and the origin is set the buffer distance inside it.";
@@ -149,14 +150,14 @@ namespace LaserGRBL
 
 			lblPad = new ToolStripLabel("Gamepad: looking...");
 			ToolStripLabel lblPadHelp1 = new ToolStripLabel("A zero / next corner  Y set origin  B go to zero");
-			ToolStripLabel lblPadHelp2 = new ToolStripLabel("X focus  LB/RB speed  stick / D-pad jog");
+			ToolStripLabel lblPadHelp2 = new ToolStripLabel("X focus  LB/RB speed  LT precise  RT turbo");
 
 			bar.Items.AddRange(new ToolStripItem[] {
-				Heading("FOCUS BEAM"), btnFocus, tbHost, lblFocus,
+				Heading("FOCUS BEAM POWER"), tbHost, lblFocus,
 				new ToolStripSeparator(),
 				Heading("JOB POWER OVERRIDE"), tbPowerHost, lblPower, btnPower100,
 				new ToolStripSeparator(),
-				Heading("WORK AREA"), ddCal, btnRecall, btnSafe, btnTrace, btnOrigin, lblArea,
+				Heading("WORK AREA"), ddCal, btnSafe, btnOrigin, lblArea,
 				new ToolStripSeparator(),
 				Heading("GAMEPAD"), ddStep, lblPad, lblPadHelp1, lblPadHelp2
 			});
@@ -663,6 +664,8 @@ namespace LaserGRBL
 			private static GrblCore.JogDirection lastDir;
 			private static int lastSpeedBucket;
 			private static int lastJogTick;
+			private static int padHeldSince;
+			private static GrblCore.JogDirection lastPadDir;
 
 			public static void Start(Form form)
 			{
@@ -701,7 +704,7 @@ namespace LaserGRBL
 				if (lblPad == null) return;
 				if (api == -1) lblPad.Text = "Gamepad: XInput not available";
 				else if (!wasConnected) lblPad.Text = "Gamepad: not found (press a button)";
-				else lblPad.Text = "Gamepad: connected · max " + SpeedTiers[tier] + " mm/min";
+				else lblPad.Text = "Gamepad: connected · " + TierNames[Math.Min(tier, TierNames.Length - 1)] + " " + SpeedTiers[tier] + " mm/min";
 			}
 
 			private static void Poll(object sender, EventArgs e)
@@ -751,23 +754,50 @@ namespace LaserGRBL
 
 				if (!core.JogEnabled) { StopJog(); return; }
 
-				// D-pad: one jog step, like the on-screen arrows
-				if ((pressed & DUp) != 0) core.JogToDirection(GrblCore.JogDirection.N, 3000f, (decimal)dpadStep);
-				else if ((pressed & DDown) != 0) core.JogToDirection(GrblCore.JogDirection.S, 3000f, (decimal)dpadStep);
-				else if ((pressed & DLeft) != 0) core.JogToDirection(GrblCore.JogDirection.W, 3000f, (decimal)dpadStep);
-				else if ((pressed & DRight) != 0) core.JogToDirection(GrblCore.JogDirection.E, 3000f, (decimal)dpadStep);
+				// ---- movement: D-pad, left stick (proportional) and right stick (precise); all follow the speed tier
+				float lx = st.Pad.LX / 32767f, ly = st.Pad.LY / 32767f, rx = st.Pad.RX / 32767f, ry = st.Pad.RY / 32767f;
+				float lmag = (float)Math.Sqrt(lx * lx + ly * ly), rmag = (float)Math.Sqrt(rx * rx + ry * ry);
+				int hx = ((buttons & DRight) != 0 ? 1 : 0) - ((buttons & DLeft) != 0 ? 1 : 0);
+				int hy = ((buttons & DUp) != 0 ? 1 : 0) - ((buttons & DDown) != 0 ? 1 : 0);
 
-				// left stick: proportional speed jog
-				float x = st.Pad.LX / 32767f, y = st.Pad.LY / 32767f;
-				float mag = (float)Math.Sqrt(x * x + y * y);
-				if (mag <= Deadzone) { StopJog(); return; }
+				// speed: LB/RB pick the tier, LT = precise (a quarter of it), RT = turbo (the fastest tier)
+				float baseSpeed = SpeedTiers[tier];
+				if (st.Pad.RT > 100) baseSpeed = SpeedTiers[SpeedTiers.Length - 1];
+				if (st.Pad.LT > 100) baseSpeed *= 0.25f;
 
-				float scale = Math.Min(1f, (mag - Deadzone) / (1f - Deadzone));
-				float speed = Math.Max(30f, SpeedTiers[tier] * scale * scale);
-				GrblCore.JogDirection dir = DirectionFromStick(x, y);
+				GrblCore.JogDirection dir = GrblCore.JogDirection.N;
+				float speed = 0; bool move = false, fromPad = false;
+				if (hx != 0 || hy != 0) { dir = PadDirection(hx, hy); speed = Math.Max(30f, baseSpeed); move = true; fromPad = true; }
+				else if (lmag > Deadzone)
+				{
+					float sc = Math.Min(1f, (lmag - Deadzone) / (1f - Deadzone));
+					speed = Math.Max(30f, baseSpeed * sc * sc); dir = DirectionFromStick(lx, ly); move = true;
+				}
+				else if (rmag > Deadzone)
+				{
+					float sc = Math.Min(1f, (rmag - Deadzone) / (1f - Deadzone));   // right stick: fine control, a quarter of the speed
+					speed = Math.Max(20f, baseSpeed * 0.25f * sc * sc); dir = DirectionFromStick(rx, ry); move = true;
+				}
+
+				if (!move) { padHeldSince = 0; StopJog(); return; }
+
+				bool continuous = core.ContinuosJogEnabled;
+				if (fromPad && !continuous)
+				{
+					// D-pad: a tap moves one step, holding it keeps the head moving at the chosen speed
+					int t0 = Environment.TickCount;
+					if (padHeldSince == 0 || dir != lastPadDir)
+					{
+						padHeldSince = t0; lastPadDir = dir; lastJogTick = t0;
+						core.JogToDirection(dir, 3000f, (decimal)dpadStep);
+						return;
+					}
+					if (t0 - padHeldSince < 400) return;   // still just a tap
+				}
+				if (!fromPad) padHeldSince = 0;
 				bool diagonal = dir == GrblCore.JogDirection.NE || dir == GrblCore.JogDirection.NW || dir == GrblCore.JogDirection.SE || dir == GrblCore.JogDirection.SW;
 
-				if (core.ContinuosJogEnabled)
+				if (continuous)
 				{
 					// continuous jog re-targets the whole move, so only send when the request really changes
 					int bucket = (int)(speed / 100f);
@@ -791,6 +821,13 @@ namespace LaserGRBL
 				mm = Math.Max(0.02, Math.Round(mm, 2));
 				core.JogToDirection(dir, speed, (decimal)mm);
 				jogging = true;
+			}
+
+			private static GrblCore.JogDirection PadDirection(int hx, int hy)
+			{
+				if (hx > 0) return hy > 0 ? GrblCore.JogDirection.NE : (hy < 0 ? GrblCore.JogDirection.SE : GrblCore.JogDirection.E);
+				if (hx < 0) return hy > 0 ? GrblCore.JogDirection.NW : (hy < 0 ? GrblCore.JogDirection.SW : GrblCore.JogDirection.W);
+				return hy > 0 ? GrblCore.JogDirection.N : GrblCore.JogDirection.S;
 			}
 
 			private static void StopJog()

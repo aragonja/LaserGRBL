@@ -46,6 +46,29 @@ namespace LaserGRBL
 			instance.canvas.Invalidate();
 		}
 		public static void DeleteSelected() { if (instance == null) return; if (instance.matSelected) instance.DeleteMaterial(); else if (instance.designSelected) instance.DeleteDesign(); }
+		public static int ItemCount { get { return instance == null || !instance.hasDesign ? 0 : instance.slots.Count; } }
+		public static int ActiveIndex { get { return instance == null ? 0 : instance.activeIdx; } }
+		public static string ItemName(int i)
+		{
+			if (instance == null || i < 0 || i >= instance.slots.Count) return "";
+			return i == instance.activeIdx ? instance.activeName : instance.slots[i].Name;
+		}
+		public static string ItemSummary(int i)
+		{
+			if (instance == null || i < 0 || i >= instance.slots.Count) return "";
+			RectangleF r = i == instance.activeIdx ? instance.rect : instance.slots[i].Rect;
+			float a = i == instance.activeIdx ? instance.angle : instance.slots[i].Angle;
+			bool inv = i == instance.activeIdx ? instance.invert : instance.slots[i].Invert;
+			return string.Format(CultureInfo.InvariantCulture, "{0:0.#} x {1:0.#} mm, {2:0.#}\u00B0{3}", r.Width, r.Height, a, inv ? ", inverted" : "");
+		}
+		public static void SelectItem(int i)
+		{
+			if (instance == null) return;
+			if (i == instance.activeIdx) { instance.designSelected = true; instance.matSelected = false; instance.canvas.Invalidate(); }
+			else instance.SelectSlot(i);
+		}
+		public static void ShowSection(string key) { if (instance != null) instance.SetCtx(key); }
+		public static void Duplicate() { if (instance != null) instance.DuplicateDesign(); }
 		public static void ResetZoom() { if (instance != null) instance.ResetView(); }
 		public static void MaterialRectangle() { if (instance != null) instance.MaterialRect(); }
 		public static void MaterialOutline() { if (instance != null) instance.StartOutline(); }
@@ -120,6 +143,97 @@ namespace LaserGRBL
 		private RectangleF pendRect;
 		private float pendAngle;
 
+		// every design on the plate is an Item. The selected one lives in the fields above; the entry for it in "slots" is null.
+		private class Item
+		{
+			public string Name = "Design";
+			public List<string> Src = new List<string>();
+			public List<PointF[]> Strokes = new List<PointF[]>();
+			public RectangleF Orig, Rect;
+			public float Angle, SrcK = 1f, MaxS = 1;
+			public Bitmap Bmp;
+			public bool NoInk, Invert;
+			public PointF Ctr { get { return new PointF(Rect.X + Rect.Width / 2, Rect.Y + Rect.Height / 2); } }
+			public void Dispose() { if (Bmp != null) { Bmp.Dispose(); Bmp = null; } }
+		}
+		private readonly List<Item> slots = new List<Item>();
+		private int activeIdx;
+		private string activeName = "Design", pendName, selfPath;
+		private bool invert, quiet, pendInvert;
+		private CheckBox cbInvert;
+		private readonly List<Item> pendExtra = new List<Item>();
+
+		private Item ReadFields()
+		{
+			Item it = new Item();
+			it.Name = activeName; it.Src.AddRange(src); it.Strokes.AddRange(strokes);
+			it.Orig = orig; it.Rect = rect; it.Angle = angle; it.SrcK = srcK; it.MaxS = maxS; it.Bmp = designBmp; it.NoInk = noInk; it.Invert = invert;
+			return it;
+		}
+
+		private void WriteFields(Item it)
+		{
+			activeName = it.Name; src.Clear(); src.AddRange(it.Src); strokes.Clear(); strokes.AddRange(it.Strokes);
+			orig = it.Orig; rect = it.Rect; angle = it.Angle; srcK = it.SrcK; maxS = it.MaxS; designBmp = it.Bmp; noInk = it.NoInk; invert = it.Invert;
+			if (simBmp != null) { simBmp.Dispose(); simBmp = null; }
+			simDirty = true;
+			if (cbInvert != null) cbInvert.Checked = invert;
+		}
+
+		private void SelectSlot(int i)
+		{
+			if (i < 0 || i >= slots.Count || i == activeIdx || slots[i] == null) return;
+			slots[activeIdx] = ReadFields();
+			Item it = slots[i]; slots[i] = null; activeIdx = i;
+			designBmp = null;   // now owned by the entry we just stored
+			WriteFields(it);
+			designSelected = true; matSelected = false;
+			Sync(false);
+		}
+
+		private int HitOther(PointF w)
+		{
+			for (int i = slots.Count - 1; i >= 0; i--)
+			{
+				Item o = slots[i]; if (o == null) continue;
+				PointF c = o.Ctr; PointF d = Rot(new PointF(w.X - c.X, w.Y - c.Y), -o.Angle);
+				if (d.X >= -o.Rect.Width / 2 && d.X <= o.Rect.Width / 2 && d.Y >= -o.Rect.Height / 2 && d.Y <= o.Rect.Height / 2) return i;
+			}
+			return -1;
+		}
+
+		private PointF[] ItemCorners(Item o)
+		{
+			PointF c = o.Ctr; RectangleF r = o.Rect;
+			PointF[] q = { new PointF(r.Left, r.Top), new PointF(r.Right, r.Top), new PointF(r.Right, r.Bottom), new PointF(r.Left, r.Bottom) };
+			for (int i = 0; i < 4; i++) { PointF d = Rot(new PointF(q[i].X - c.X, q[i].Y - c.Y), o.Angle); q[i] = new PointF(c.X + d.X, c.Y + d.Y); }
+			return q;
+		}
+
+		private void DisposeSlots()
+		{
+			foreach (Item o in slots) if (o != null) o.Dispose();
+			slots.Clear(); activeIdx = 0;
+		}
+
+		// adds a design that comes from G-code text (workspace) without disturbing the selected one
+		private void AddSlot(Item x)
+		{
+			Item cur = ReadFields(); designBmp = null;
+			float ds = detSpacing; Item made = null;
+			src.Clear(); src.AddRange(x.Src); strokes.Clear(); quiet = true;
+			try { if (LoadDesign(src)) { BuildBitmap(src); made = ReadFields(); made.Rect = x.Rect; made.Angle = x.Angle; made.Invert = x.Invert; made.Name = x.Name; designBmp = null; } } catch { }
+			quiet = false; detSpacing = ds;
+			WriteFields(cur);
+			if (made != null) slots.Add(made);
+		}
+
+		private bool IsSelfFile()
+		{
+			if (selfPath == null) return false;
+			try { string lo = Settings.GetObject<string>("Core.LastOpenFile", null); return lo != null && string.Equals(lo, selfPath, StringComparison.OrdinalIgnoreCase); } catch { return false; }
+		}
+
 		private PlatePanel(GrblCore c)
 		{
 			core = c;
@@ -155,7 +269,6 @@ namespace LaserGRBL
 			BackColor = Theme.Panel; ForeColor = Theme.Text; canvas.BackColor = Theme.Canvas; lblEmpty.ForeColor = Theme.Dim;
 			hudBrush.Dispose(); textBrush.Dispose(); hudBrush = new SolidBrush(Theme.Dim); textBrush = new SolidBrush(Theme.Text);
 			Theme.Style(side);
-			if (hasDesign) { BuildBitmap(); simDirty = true; }   // the design is drawn in theme-dependent colours
 			canvas.Invalidate();
 		}
 
@@ -177,27 +290,27 @@ namespace LaserGRBL
 		{
 			Label l = new Label(); l.Text = s; l.Location = new Point(8, y); l.Size = new Size(248, h);
 			if (bold) l.Font = new Font(Font, FontStyle.Bold);
-			side.Controls.Add(l); y += h + 2; return l;
+			host.Controls.Add(l); y += h + 2; return l;
 		}
 		private NumericUpDown Num(string label)
 		{
-			Label l = new Label(); l.Text = label; l.Location = new Point(8, y + 3); l.Size = new Size(84, 20); side.Controls.Add(l);
+			Label l = new Label(); l.Text = label; l.Location = new Point(8, y + 3); l.Size = new Size(84, 20); host.Controls.Add(l);
 			NumericUpDown n = new NumericUpDown(); n.DecimalPlaces = 1; n.Minimum = -3000; n.Maximum = 3000; n.Increment = 1;
-			n.Location = new Point(96, y); n.Size = new Size(100, 22); side.Controls.Add(n);
-			Label mm = new Label(); mm.Text = "mm"; mm.Location = new Point(202, y + 3); mm.Size = new Size(40, 20); side.Controls.Add(mm);
+			n.Location = new Point(96, y); n.Size = new Size(100, 22); host.Controls.Add(n);
+			Label mm = new Label(); mm.Text = "mm"; mm.Location = new Point(202, y + 3); mm.Size = new Size(40, 20); host.Controls.Add(mm);
 			y += 28; return n;
 		}
 		private Button Btn(string text, int col, Action a, int width = 120)
 		{
 			Button b = new Button(); b.Text = text; b.FlatStyle = FlatStyle.System; b.Size = new Size(width, 28);
-			b.Location = new Point(8 + col * 128, y); b.Click += delegate { a(); }; side.Controls.Add(b); return b;
+			b.Location = new Point(8 + col * 128, y); b.Click += delegate { a(); }; host.Controls.Add(b); return b;
 		}
 
 		private void Section(string title)
 		{
 			y += 10;
 			Label l = AddLabel(title, true, 18); l.Tag = "h";
-			Panel ln = new Panel(); ln.Tag = "line"; ln.Location = new Point(8, y); ln.Size = new Size(256, 1); side.Controls.Add(ln); y += 9;
+			Panel ln = new Panel(); ln.Tag = "line"; ln.Location = new Point(8, y); ln.Size = new Size(256, 1); host.Controls.Add(ln); y += 9;
 		}
 
 		private Label Hint(string text, int h) { Label l = AddLabel(text, false, h); l.Tag = "dim"; return l; }
@@ -209,69 +322,143 @@ namespace LaserGRBL
 			if (key != null) { try { v = Settings.GetObject<bool>(key, def); } catch { v = def; } }
 			c.Checked = v;
 			c.Click += delegate { if (key != null) { try { Settings.SetObject(key, c.Checked); } catch { } } if (after != null) after(c.Checked); };
-			side.Controls.Add(c); y += 26; return c;
+			host.Controls.Add(c); y += 26; return c;
+		}
+
+		// ------------------------------------------------------------ side column: sections that show only for the tool in use
+
+		private Control host;
+		private readonly Dictionary<string, Panel> sec = new Dictionary<string, Panel>();
+		private string ctxKey = "intro";
+		private Label lblHead, lblHeadSub;
+
+		private Panel BeginSection(string key, string title)
+		{
+			Panel p = new Panel(); p.Size = new Size(284, 40); p.Visible = false; side.Controls.Add(p); sec[key] = p; host = p; y = 0;
+			if (title != null)
+			{
+				y = 8; Label l = AddLabel(title, true, 20); l.Tag = "h";
+				Panel ln = new Panel(); ln.Tag = "line"; ln.Location = new Point(8, y); ln.Size = new Size(264, 1); p.Controls.Add(ln); y += 10;
+			}
+			return p;
+		}
+		private void EndSection() { host.Height = y + 12; host = side; }
+
+		private void SetCtx(string key)
+		{
+			ctxKey = key;
+			string[] keys;
+			switch (key)
+			{
+				case "design": keys = new[] { "head", "live", "pos", "rot", "img", "arr", "job" }; break;
+				case "material": keys = new[] { "head", "mat" }; break;
+				case "spacing": keys = new[] { "head", "sim" }; break;
+				default: keys = new[] { "head", "intro", "job" }; break;
+			}
+			foreach (Panel p in sec.Values) p.Visible = false;
+			int yy = 0;
+			foreach (string k in keys) { Panel p = sec[k]; p.Location = new Point(0, yy); p.Visible = true; yy += p.Height; }
+			string t, sub;
+			switch (key)
+			{
+				case "design": t = "Design"; sub = "Drag it on the plate, or type exact numbers below."; break;
+				case "material": t = "Work material"; sub = "The piece you are engraving on. Your design should stay inside it."; break;
+				case "spacing": t = "Line spacing"; sub = "See how the scan lines will look when the laser engraves."; break;
+				default: t = "Getting started"; sub = "Add an image or text with the buttons on the left."; break;
+			}
+			lblHead.Text = t; lblHeadSub.Text = sub;
+			side.AutoScrollPosition = new Point(0, 0);
 		}
 
 		private void BuildSide()
 		{
-			y = 0;
-			// ---------------------------------------------------------------- position, size
-			Section("POSITION & SIZE");
-			nX = Num("Center X"); nY = Num("Center Y"); nW = Num("Width"); nH = Num("Height");
-			nX.ValueChanged += delegate { if (!updating) { rect.X = (float)nX.Value - rect.Width / 2; Sync(true); } };
-			nY.ValueChanged += delegate { if (!updating) { rect.Y = (float)nY.Value - rect.Height / 2; Sync(true); } };
-			nW.ValueChanged += delegate { if (updating || nW.Value < 1 || !hasDesign) return; float w = (float)nW.Value; SetSize(w, cbLock.Checked ? w * orig.Height / orig.Width : rect.Height); };
-			nH.ValueChanged += delegate { if (updating || nH.Value < 1 || !hasDesign) return; float h = (float)nH.Value; SetSize(cbLock.Checked ? h * orig.Width / orig.Height : rect.Width, h); };
-			cbLock = new CheckBox(); cbLock.Text = "Keep proportions"; cbLock.Checked = true; cbLock.Location = new Point(8, y); cbLock.Size = new Size(240, 22); side.Controls.Add(cbLock); y += 26;
+			host = side;
+			// ---------------------------------------------------------------- header (always shown)
+			BeginSection("head", null);
+			lblHead = AddLabel("", false, 30); lblHead.Tag = "title"; lblHead.Location = new Point(8, 10);
+			lblHeadSub = AddLabel("", false, 40); lblHeadSub.Tag = "dim"; y += 4;
+			EndSection();
 
-			// ---------------------------------------------------------------- rotation
-			Section("ROTATION");
-			Label la = new Label(); la.Text = "Angle"; la.Location = new Point(8, y + 3); la.Size = new Size(84, 20); side.Controls.Add(la);
-			nA = new NumericUpDown(); nA.DecimalPlaces = 1; nA.Minimum = -180; nA.Maximum = 180; nA.Increment = 1; nA.Location = new Point(96, y); nA.Size = new Size(100, 22); side.Controls.Add(nA);
-			Label lad = new Label(); lad.Text = "deg"; lad.Location = new Point(202, y + 3); lad.Size = new Size(40, 20); side.Controls.Add(lad); y += 28;
-			tbA = new TrackBar(); tbA.Minimum = -180; tbA.Maximum = 180; tbA.TickFrequency = 45; tbA.AutoSize = false; tbA.Location = new Point(8, y); tbA.Size = new Size(256, 30); side.Controls.Add(tbA); y += 32;
-			nA.ValueChanged += delegate { if (updating || !hasDesign) return; angle = (float)nA.Value; Sync(true); };
-			tbA.ValueChanged += delegate { if (updating || !hasDesign) return; angle = tbA.Value; Sync(true); };
-			Btn("Rotate -90", 0, delegate { if (hasDesign) { angle = NormAngle(angle - 90); Sync(true); } }); Btn("Rotate +90", 1, delegate { if (hasDesign) { angle = NormAngle(angle + 90); Sync(true); } }); y += 32;
-			Hint("Or drag the green handle above the design. Hold Ctrl to snap to 15\u00B0.", 30);
+			// ---------------------------------------------------------------- nothing placed yet
+			BeginSection("intro", "FIRST STEPS");
+			Hint("1. Connect the laser and set the work area.\n2. Click Material to draw the piece you engrave on.\n3. Click Image or Text to add your design.\n4. Click anything on the plate to change it.", 88);
+			Btn("Open the setup guide", 0, delegate { Workbench.ShowGuide(); }, 248); y += 34;
+			EndSection();
 
-			// ---------------------------------------------------------------- arrange
-			Section("ARRANGE");
-			Btn("Center on plate", 0, CenterOnPlate); Btn("Center on material", 1, CenterOnMaterial); y += 32;
-			Btn("Fit to plate", 0, delegate { FitTo(PlateOnly()); }); Btn("Fit to material", 1, delegate { RectangleF b = WorkMaterial.BoundsWork(core.WorkingOffset); if (WorkMaterial.Has) FitTo(b); else NoMaterial(); }); y += 32;
-			Btn("Bottom-left of plate", 0, delegate { if (!hasDesign) return; RectangleF p = PlateOnly(), rb = RotBox(); rect.X += p.X - rb.X; rect.Y += p.Y - rb.Y; Sync(true); }); Btn("Reset", 1, delegate { if (!hasDesign) return; rect = orig; angle = 0; Sync(true); }); y += 36;
-			lblInfo = AddLabel("", false, 70); lblInfo.Tag = "dim"; y += 2;
-
-			// ---------------------------------------------------------------- job
-			Section("JOB");
-			cbLive = Check("Live: laser head follows the design", "TTS5S.Live", true, null);
+			// ---------------------------------------------------------------- live laser head
+			BeginSection("live", "SEE WHERE IT WILL BURN");
+			cbLive = Check("Live laser head follows the design", "TTS5S.Live", true, null);
 			liveActive = cbLive.Checked;
 			cbLive.CheckedChanged += delegate
 			{
 				if (!cbLive.Checked) { if (liveActive) { liveActive = false; HomeHead(); } return; }
 				liveActive = true; LiveJog(true);   // the head only moves once the work area is calibrated, always inside its limits
 			};
+			Hint("The laser head moves over your piece to the middle of the design as you drag it, so you can check the spot on the real material. Turn on Focus beam (left) to see a weak dot.", 76);
+			EndSection();
+
+			// ---------------------------------------------------------------- position, size
+			BeginSection("pos", "POSITION & SIZE");
+			nX = Num("Center X"); nY = Num("Center Y"); nW = Num("Width"); nH = Num("Height");
+			nX.ValueChanged += delegate { if (!updating) { rect.X = (float)nX.Value - rect.Width / 2; Sync(true); } };
+			nY.ValueChanged += delegate { if (!updating) { rect.Y = (float)nY.Value - rect.Height / 2; Sync(true); } };
+			nW.ValueChanged += delegate { if (updating || nW.Value < 1 || !hasDesign) return; float w = (float)nW.Value; SetSize(w, cbLock.Checked ? w * orig.Height / orig.Width : rect.Height); };
+			nH.ValueChanged += delegate { if (updating || nH.Value < 1 || !hasDesign) return; float h = (float)nH.Value; SetSize(cbLock.Checked ? h * orig.Width / orig.Height : rect.Width, h); };
+			cbLock = new CheckBox(); cbLock.Text = "Keep proportions"; cbLock.Checked = true; cbLock.Location = new Point(8, y); cbLock.Size = new Size(240, 22); host.Controls.Add(cbLock); y += 26;
+			EndSection();
+
+			// ---------------------------------------------------------------- rotation
+			BeginSection("rot", "ROTATION");
+			Label la = new Label(); la.Text = "Angle"; la.Location = new Point(8, y + 3); la.Size = new Size(84, 20); host.Controls.Add(la);
+			nA = new NumericUpDown(); nA.DecimalPlaces = 1; nA.Minimum = -180; nA.Maximum = 180; nA.Increment = 1; nA.Location = new Point(96, y); nA.Size = new Size(100, 22); host.Controls.Add(nA);
+			Label lad = new Label(); lad.Text = "deg"; lad.Location = new Point(202, y + 3); lad.Size = new Size(40, 20); host.Controls.Add(lad); y += 28;
+			tbA = new TrackBar(); tbA.Minimum = -180; tbA.Maximum = 180; tbA.TickFrequency = 45; tbA.AutoSize = false; tbA.Location = new Point(8, y); tbA.Size = new Size(256, 30); host.Controls.Add(tbA); y += 32;
+			nA.ValueChanged += delegate { if (updating || !hasDesign) return; angle = (float)nA.Value; Sync(true); };
+			tbA.ValueChanged += delegate { if (updating || !hasDesign) return; angle = tbA.Value; Sync(true); };
+			Btn("Rotate -90", 0, delegate { if (hasDesign) { angle = NormAngle(angle - 90); Sync(true); } }); Btn("Rotate +90", 1, delegate { if (hasDesign) { angle = NormAngle(angle + 90); Sync(true); } }); y += 32;
+			Hint("Or drag the green dot above the design. Hold Ctrl to snap to 15\u00B0.", 30);
+			EndSection();
+
+			// ---------------------------------------------------------------- image
+			BeginSection("img", "IMAGE");
+			cbInvert = Check("Invert image (swap dark and light)", null, false, delegate (bool on) { invert = on; simDirty = true; canvas.Invalidate(); QueueApply(); Sync(false); });
+			Hint("Burns the light parts of the picture instead of the dark parts. Each design has its own setting.", 44);
+			EndSection();
+
+			// ---------------------------------------------------------------- arrange
+			BeginSection("arr", "ARRANGE");
+			Btn("Center on plate", 0, CenterOnPlate); Btn("Center on material", 1, CenterOnMaterial); y += 32;
+			Btn("Fit to plate", 0, delegate { FitTo(PlateOnly()); }); Btn("Fit to material", 1, delegate { RectangleF b = WorkMaterial.BoundsWork(core.WorkingOffset); if (WorkMaterial.Has) FitTo(b); else NoMaterial(); }); y += 32;
+			Btn("Bottom-left of plate", 0, delegate { if (!hasDesign) return; RectangleF p = PlateOnly(), rb = RotBox(); rect.X += p.X - rb.X; rect.Y += p.Y - rb.Y; Sync(true); }); Btn("Reset", 1, delegate { if (!hasDesign) return; rect = orig; angle = 0; Sync(true); }); y += 36;
+			Btn("Duplicate...", 0, DuplicateDesign); Btn("Delete design", 1, DeleteDesign); y += 36;
+			lblInfo = AddLabel("", false, 70); lblInfo.Tag = "dim"; y += 2;
+			EndSection();
+
+			// ---------------------------------------------------------------- job options
+			BeginSection("job", "JOB OPTIONS");
 			cbAuto = Check("Apply changes to the job automatically", "TTS5S.AutoApply", true, delegate (bool on) { if (on && hasDesign) QueueApply(); });
 			cbBg = Check("Remove image background", "TTS5S.RemoveBg", true, delegate (bool on) { if (hasDesign) QueueApply(); });
 			cbReturn = Check("Return to work origin after the job", null, LaserExtras.ReturnToOrigin, delegate (bool on) { LaserExtras.ReturnToOrigin = on; });
 			LaserExtras.ReturnChanged += delegate { cbReturn.Checked = LaserExtras.ReturnToOrigin; };
 			y += 4;
-			Btn("Apply to job", 0, ApplyToJob); Btn("Delete design", 1, DeleteDesign); y += 34;
+			Btn("Apply to job now", 0, ApplyToJob, 248); y += 34;
+			EndSection();
 
 			// ---------------------------------------------------------------- work material
-			Section("WORK MATERIAL");
+			BeginSection("mat", "DRAW THE MATERIAL");
 			Btn("Rectangle...", 0, MaterialRect); Btn("Outline (gamepad)", 1, StartOutline); y += 32;
 			Btn("Add point here", 0, delegate { AddPointHere(); }); Btn("Undo point", 1, WorkMaterial.Undo); y += 32;
 			Btn("Finish outline", 0, FinishOutline); Btn("Delete material", 1, DeleteMaterial); y += 34;
 			cbBeam = Check("Laser on (low power) while outlining", "TTS5S.OutlineBeam", true, null);
 			lblMat = AddLabel("", false, 56); lblMat.Tag = "dim"; y += 2;
 			Btn("Trace outline (min power)", 0, LaserExtras.TraceMaterial, 248); y += 34;
+			EndSection();
 
 			// ---------------------------------------------------------------- line spacing preview
-			Section("LINE SPACING PREVIEW");
+			BeginSection("sim", "SCAN LINE PREVIEW");
 			cbSim = new CheckBox(); cbSim.Text = "Show the engraving as scan lines"; cbSim.Location = new Point(8, y); cbSim.Size = new Size(262, 22);
 			cbSim.CheckedChanged += delegate { simDirty = true; canvas.Invalidate(); };
-			side.Controls.Add(cbSim); y += 28;
+			host.Controls.Add(cbSim); y += 28;
 			nLine = Num("Line spacing"); nSpot = Num("Spot size");
 			foreach (NumericUpDown nn in new[] { nLine, nSpot }) { nn.DecimalPlaces = 2; nn.Increment = 0.01m; nn.Maximum = 2m; nn.Minimum = 0.02m; }
 			nLine.Value = 0.10m;
@@ -281,12 +468,9 @@ namespace LaserGRBL
 			Btn("0.05 mm", 0, delegate { nLine.Value = 0.05m; cbSim.Checked = true; }); Btn("0.10 mm", 1, delegate { nLine.Value = 0.10m; cbSim.Checked = true; }); y += 32;
 			Btn("0.20 mm", 0, delegate { nLine.Value = 0.20m; cbSim.Checked = true; }); Btn("0.30 mm", 1, delegate { nLine.Value = 0.30m; cbSim.Checked = true; }); y += 32;
 			lblSim = AddLabel("", false, 96); lblSim.Tag = "dim"; y += 4;
+			EndSection();
 
-			// ---------------------------------------------------------------- text, workspace
-			Section("TEXT & WORKSPACE");
-			Btn("Add text / font...", 0, delegate { TextForm.Open(FindForm(), core); }, 248); y += 32;
-			Btn("Save workspace...", 0, SaveWs); Btn("Open workspace...", 1, OpenWs); y += 36;
-			Hint("Scroll to zoom, middle-drag to pan. Click an item, then Delete or the arrow keys. The work origin (X0 Y0) never moves when you place a design.", 60);
+			SetCtx("intro");
 		}
 
 		private static float NormAngle(float a) { while (a > 180) a -= 360; while (a <= -180) a += 360; return a; }
@@ -340,9 +524,11 @@ namespace LaserGRBL
 		{
 			ContextMenuStrip cm = new ContextMenuStrip();
 			Drag h = Hit(m);
+			if (h == Drag.None && hasDesign) { int oi = HitOther(ToWork(m)); if (oi >= 0) { SelectSlot(oi); h = Hit(m); } }
 			bool onMat = WorkMaterial.Has && WorkMaterial.Contains(ToWork(m), core.WorkingOffset);
 			if (h != Drag.None)
 			{
+				cm.Items.Add("Duplicate image...", null, delegate { DuplicateDesign(); });
 				cm.Items.Add("Delete design", null, delegate { DeleteDesign(); });
 				ToolStripMenuItem bg = new ToolStripMenuItem("Remove image background"); bg.Checked = cbBg.Checked; bg.CheckOnClick = true;
 				bg.Click += delegate { cbBg.Checked = bg.Checked; try { Settings.SetObject("TTS5S.RemoveBg", cbBg.Checked); } catch { } QueueApply(); };
@@ -371,7 +557,17 @@ namespace LaserGRBL
 		{
 			if (!hasDesign) return;
 			if (!core.CanLoadNewFile || core.InProgram) { MessageBox.Show("Wait until the current job or load has finished.", "Delete design"); return; }
-			if (MessageBox.Show("Remove the design from the job?", "Delete design", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+			if (MessageBox.Show(slots.Count > 1 ? "Remove the selected design from the job?\r\n(The other designs stay.)" : "Remove the design from the job?", "Delete design", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+			if (slots.Count > 1)
+			{
+				if (designBmp != null) { designBmp.Dispose(); designBmp = null; }
+				slots.RemoveAt(activeIdx);
+				int ni = Math.Min(activeIdx, slots.Count - 1);
+				Item nx = slots[ni]; slots[ni] = null; activeIdx = ni; WriteFields(nx);
+				designSelected = false; Sync(false);
+				ApplyToJob();
+				return;
+			}
 			try
 			{
 				string path = Path.Combine(Path.GetTempPath(), "empty_job.nc");
@@ -380,6 +576,56 @@ namespace LaserGRBL
 				core.OpenFile(path);
 			}
 			catch (Exception ex) { MessageBox.Show("Could not clear the job: " + ex.Message, "Delete design"); }
+		}
+
+		private void DuplicateDesign()
+		{
+			if (!hasDesign) { MessageBox.Show("Add an image or text first, then you can copy it.", "Duplicate"); return; }
+			if (!core.CanLoadNewFile || core.InProgram) { MessageBox.Show("Wait until the current job or load has finished.", "Duplicate"); return; }
+			foreach (string l in src)
+			{
+				string b = l; int c = b.IndexOfAny(new[] { ';', '(' }); if (c >= 0) b = b.Substring(0, c);
+				if (G91.IsMatch(b)) { MessageBox.Show("This file uses relative moves, so it cannot be copied safely. Import the picture again to make copies.", "Duplicate"); return; }
+			}
+			int extra; float gap; int dir;
+			using (Form f = new Form())
+			{
+				f.Text = "Duplicate"; f.FormBorderStyle = FormBorderStyle.FixedDialog; f.StartPosition = FormStartPosition.CenterParent; f.MaximizeBox = false; f.MinimizeBox = false; f.ShowInTaskbar = false;
+				f.ClientSize = new Size(400, 250); f.Font = Theme.UI; f.BackColor = Theme.Panel; f.ForeColor = Theme.Text;
+				Label h = new Label(); h.Text = "Make copies of the design"; h.Tag = "title"; h.Location = new Point(16, 14); h.Size = new Size(368, 28);
+				Label l1 = new Label(); l1.Text = "Extra copies"; l1.Location = new Point(16, 62); l1.Size = new Size(170, 24);
+				NumericUpDown n1 = new NumericUpDown(); n1.Minimum = 1; n1.Maximum = 30; n1.Value = 1; n1.Location = new Point(200, 60); n1.Size = new Size(100, 26);
+				Label l2 = new Label(); l2.Text = "Gap between copies (mm)"; l2.Location = new Point(16, 100); l2.Size = new Size(180, 24);
+				NumericUpDown n2 = new NumericUpDown(); n2.DecimalPlaces = 1; n2.Minimum = 0; n2.Maximum = 200; n2.Value = 5; n2.Location = new Point(200, 98); n2.Size = new Size(100, 26);
+				Label l3 = new Label(); l3.Text = "Place them"; l3.Location = new Point(16, 138); l3.Size = new Size(170, 24);
+				ComboBox cb = new ComboBox(); cb.DropDownStyle = ComboBoxStyle.DropDownList; cb.Items.AddRange(new object[] { "To the right", "To the left", "Above", "Below" }); cb.SelectedIndex = 0; cb.Location = new Point(200, 136); cb.Size = new Size(150, 26);
+				Button ok = new Button(); ok.Text = "Make copies"; ok.Tag = "primary"; ok.DialogResult = DialogResult.OK; ok.Size = new Size(150, 38); ok.Location = new Point(16, 196);
+				Button no = new Button(); no.Text = "Cancel"; no.DialogResult = DialogResult.Cancel; no.Size = new Size(110, 38); no.Location = new Point(176, 196);
+				f.Controls.AddRange(new Control[] { h, l1, n1, l2, n2, l3, cb, ok, no });
+				f.AcceptButton = ok; f.CancelButton = no;
+				Theme.Style(f); f.BackColor = Theme.Panel;
+				if (f.ShowDialog(FindForm()) != DialogResult.OK) return;
+				extra = (int)n1.Value; gap = (float)n2.Value; dir = cb.SelectedIndex;
+			}
+			RectangleF rb = RotBox();
+			float stepX = 0, stepY = 0;
+			if (dir == 0) stepX = rb.Width + gap; else if (dir == 1) stepX = -(rb.Width + gap); else if (dir == 2) stepY = rb.Height + gap; else stepY = -(rb.Height + gap);
+			RectangleF pl = PlateOnly();
+			float gx0 = Math.Min(rb.Left, rb.Left + extra * stepX), gx1 = Math.Max(rb.Right, rb.Right + extra * stepX);
+			float gy0 = Math.Min(rb.Top, rb.Top + extra * stepY), gy1 = Math.Max(rb.Bottom, rb.Bottom + extra * stepY);
+			if (gx0 < pl.Left - 0.05f || gx1 > pl.Right + 0.05f || gy0 < pl.Top - 0.05f || gy1 > pl.Bottom + 0.05f)
+				if (MessageBox.Show("The copies will not all fit on the plate. Make them anyway?", "Duplicate", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+			// every copy is its own design: it can be moved, resized, rotated, inverted or deleted on its own
+			for (int k = 1; k <= extra; k++)
+			{
+				Item c = ReadFields();
+				c.Bmp = designBmp != null ? new Bitmap(designBmp) : null;
+				c.Rect = new RectangleF(rect.X + k * stepX, rect.Y + k * stepY, rect.Width, rect.Height);
+				c.Name = activeName + " copy " + k;
+				slots.Add(c);
+			}
+			Sync(false);
+			ApplyToJob();
 		}
 
 		private void DeleteMaterial() { matSelected = false; WorkMaterial.Clear(); canvas.Invalidate(); }
@@ -402,16 +648,23 @@ namespace LaserGRBL
 				{
 					CultureInfo ic = CultureInfo.InvariantCulture;
 					StringBuilder sb = new StringBuilder();
-					sb.Append("TTS5S-WORKSPACE 1\r\n");
+					sb.Append("TTS5S-WORKSPACE 2\r\n");
 					sb.AppendFormat(ic, "area={0};{1};{2}\r\n", WorkArea.SavedW, WorkArea.SavedH, WorkArea.Buffer);
 					sb.Append("material=").Append(WorkMaterial.Serialize()).Append("\r\n");
-					if (hasDesign && src.Count > 0)
-					{
-						sb.AppendFormat(ic, "rect={0};{1};{2};{3}\r\n", rect.X, rect.Y, rect.Width, rect.Height);
-						sb.AppendFormat(ic, "angle={0}\r\n", angle);
-						sb.Append("[gcode]\r\n");
-						foreach (string l in src) sb.Append(l).Append("\r\n");
-					}
+					if (hasDesign)
+						for (int si = 0; si < slots.Count; si++)
+						{
+							Item it = slots[si] ?? ReadFields();
+							if (it.Src.Count == 0) continue;
+							sb.Append("[item]\r\n");
+							sb.Append("name=").Append((it.Name ?? "Design").Replace("\r", " ").Replace("\n", " ")).Append("\r\n");
+							sb.AppendFormat(ic, "rect={0};{1};{2};{3}\r\n", it.Rect.X, it.Rect.Y, it.Rect.Width, it.Rect.Height);
+							sb.AppendFormat(ic, "angle={0}\r\n", it.Angle);
+							sb.Append("invert=").Append(it.Invert ? "1" : "0").Append("\r\n");
+							sb.Append("[gcode]\r\n");
+							foreach (string l in it.Src) sb.Append(l).Append("\r\n");
+							sb.Append("[end]\r\n");
+						}
 					File.WriteAllText(dlg.FileName, sb.ToString(), new UTF8Encoding(false));
 				}
 				catch (Exception ex) { MessageBox.Show("Could not save the workspace: " + ex.Message, "Workspace"); }
@@ -429,30 +682,43 @@ namespace LaserGRBL
 					CultureInfo ic = CultureInfo.InvariantCulture;
 					string[] lines = File.ReadAllLines(dlg.FileName);
 					if (lines.Length == 0 || !lines[0].StartsWith("TTS5S-WORKSPACE")) { MessageBox.Show("That is not a workspace file.", "Workspace"); return; }
-					string mat = ""; RectangleF r = RectangleF.Empty; float ang = 0, aw = 0, ah = 0, ab = 10; bool haveRect = false;
-					List<string> g = new List<string>();
-					bool inCode = false;
+					string mat = ""; float aw = 0, ah = 0, ab = 10;
+					List<Item> loaded = new List<Item>();
+					bool v2 = lines[0].Contains("WORKSPACE 2");
+					Item cur = null; bool inCode = false;
+					RectangleF r1 = RectangleF.Empty; float ang1 = 0; List<string> g1 = new List<string>();   // version 1: one design
 					for (int i = 1; i < lines.Length; i++)
 					{
 						string l = lines[i];
-						if (inCode) { g.Add(l); continue; }
+						if (inCode)
+						{
+							if (v2 && l == "[end]") { inCode = false; if (cur != null && cur.Src.Count > 0) loaded.Add(cur); cur = null; continue; }
+							if (v2) { if (cur != null) cur.Src.Add(l); } else g1.Add(l);
+							continue;
+						}
 						if (l == "[gcode]") { inCode = true; continue; }
+						if (v2 && l == "[item]") { cur = new Item(); continue; }
 						int eq = l.IndexOf('='); if (eq < 0) continue;
 						string k = l.Substring(0, eq), v = l.Substring(eq + 1);
 						string[] f = v.Split(';');
 						if (k == "material") mat = v;
-						else if (k == "angle") float.TryParse(v, NumberStyles.Float, ic, out ang);
+						else if (k == "name" && cur != null) cur.Name = v;
+						else if (k == "invert" && cur != null) cur.Invert = v == "1";
+						else if (k == "angle") { float aa; float.TryParse(v, NumberStyles.Float, ic, out aa); if (cur != null) cur.Angle = aa; else ang1 = aa; }
 						else if (k == "area" && f.Length >= 3) { float.TryParse(f[0], NumberStyles.Float, ic, out aw); float.TryParse(f[1], NumberStyles.Float, ic, out ah); float.TryParse(f[2], NumberStyles.Float, ic, out ab); }
-						else if (k == "rect" && f.Length >= 4) { float a, b, c, d; if (float.TryParse(f[0], NumberStyles.Float, ic, out a) && float.TryParse(f[1], NumberStyles.Float, ic, out b) && float.TryParse(f[2], NumberStyles.Float, ic, out c) && float.TryParse(f[3], NumberStyles.Float, ic, out d)) { r = new RectangleF(a, b, c, d); haveRect = true; } }
+						else if (k == "rect" && f.Length >= 4) { float a, b, c, d; if (float.TryParse(f[0], NumberStyles.Float, ic, out a) && float.TryParse(f[1], NumberStyles.Float, ic, out b) && float.TryParse(f[2], NumberStyles.Float, ic, out c) && float.TryParse(f[3], NumberStyles.Float, ic, out d)) { RectangleF rr = new RectangleF(a, b, c, d); if (cur != null) cur.Rect = rr; else r1 = rr; } }
 					}
-					if (g.Count > 0 && !core.CanLoadNewFile) { MessageBox.Show("Wait until the current job or load has finished.", "Workspace"); return; }
+					if (!v2 && g1.Count > 0) { Item one = new Item(); one.Src.AddRange(g1); one.Rect = r1; one.Angle = ang1; loaded.Add(one); }
+					if (loaded.Count > 0 && !core.CanLoadNewFile) { MessageBox.Show("Wait until the current job or load has finished.", "Workspace"); return; }
 					if (aw > 1 && ah > 1) WorkArea.SetSaved(aw, ah, ab);
 					WorkMaterial.Load(mat);
-					if (g.Count > 0)
+					if (loaded.Count > 0)
 					{
+						Item first = loaded[0];
 						string path = Path.Combine(Path.GetTempPath(), "workspace_job.nc");
-						File.WriteAllText(path, string.Join("\r\n", g.ToArray()) + "\r\n", new UTF8Encoding(false));
-						havePending = haveRect; pendRect = r; pendAngle = ang;
+						File.WriteAllText(path, string.Join("\r\n", first.Src.ToArray()) + "\r\n", new UTF8Encoding(false));
+						havePending = first.Rect.Width > 0; pendRect = first.Rect; pendAngle = first.Angle; pendInvert = first.Invert; pendName = first.Name;
+						pendExtra.Clear(); for (int i2 = 1; i2 < loaded.Count; i2++) pendExtra.Add(loaded[i2]);
 						core.OpenFile(path);
 					}
 					if (!WorkArea.Calibrated)
@@ -527,28 +793,52 @@ namespace LaserGRBL
 		{
 			if (!dirty) return;
 			dirty = false;
-			if (DateTime.UtcNow < selfLoadUntil) return;   // that was our own placed file: keep the placement, angle and source
+			if (DateTime.UtcNow < selfLoadUntil || IsSelfFile()) return;   // that was our own placed file: keep every design with its placement, angle and source
+			DisposeSlots();
 			strokes.Clear();
 			src.Clear();
 			hasDesign = false;
-			angle = 0;
-			try { hasDesign = LoadDesign(); } catch { hasDesign = false; }
-			if (!hasDesign && designBmp != null) { designBmp.Dispose(); designBmp = null; }
+			angle = 0; invert = false;
+			try { foreach (GrblCommand cmd in core.LoadedFile) src.Add(cmd.Command ?? ""); } catch { }
+			try { hasDesign = LoadDesign(src); } catch { hasDesign = false; }
+			if (!hasDesign) { src.Clear(); if (designBmp != null) { designBmp.Dispose(); designBmp = null; } }
 			if (hasDesign)
 			{
-rect = orig;
-				try { foreach (GrblCommand cmd in core.LoadedFile) src.Add(cmd.Command ?? ""); } catch { }
-				BuildBitmap();
+				rect = orig;
+				activeName = DesignTitle();
+				slots.Add(null); activeIdx = 0;
+				BuildBitmap(src);
 			}
 			applyDue = DateTime.MaxValue;
 			bool restored = false;
-			if (hasDesign && havePending) { rect = pendRect; angle = pendAngle; restored = true; }
-			havePending = false;
+			if (hasDesign && havePending)
+			{
+				rect = pendRect; angle = pendAngle; invert = pendInvert; restored = true;
+				if (!string.IsNullOrEmpty(pendName)) activeName = pendName;
+				foreach (Item x in pendExtra) AddSlot(x);
+			}
+			havePending = false; pendExtra.Clear();
+			if (cbInvert != null) cbInvert.Checked = invert;
 			Sync(false);
 			if (restored) applyDue = DateTime.UtcNow.AddMilliseconds(700);   // put the stored placement into the job
 		}
 
 		// Redraws the design the way the laser would: separate horizontal lines every "spacing" mm, each as wide as the spot.
+		// the design bitmap is a white mask (alpha = burn strength); this paints it in the ink colour of the current theme
+		private static System.Drawing.Imaging.ImageAttributes InkAttrs(bool inv)
+		{
+			Color ink = Theme.Dark ? Color.FromArgb(238, 242, 250) : Color.FromArgb(28, 32, 40);
+			float[][] m = {
+				new float[] { 0, 0, 0, 0, 0 },
+				new float[] { 0, 0, 0, 0, 0 },
+				new float[] { 0, 0, 0, 0, 0 },
+				new float[] { 0, 0, 0, inv ? -1f : 1f, 0 },
+				new float[] { ink.R / 255f, ink.G / 255f, ink.B / 255f, inv ? 1f : 0f, 1 } };
+			System.Drawing.Imaging.ImageAttributes a = new System.Drawing.Imaging.ImageAttributes();
+			a.SetColorMatrix(new System.Drawing.Imaging.ColorMatrix(m));
+			return a;
+		}
+
 		private void BuildSim()
 		{
 			simDirty = false;
@@ -597,7 +887,7 @@ rect = orig;
 			if (lblSim.Text != t) lblSim.Text = t;
 		}
 
-		private void BuildBitmap()
+		private void BuildBitmap(List<string> lines)
 		{
 			if (designBmp != null) { designBmp.Dispose(); designBmp = null; }
 			try
@@ -610,21 +900,21 @@ rect = orig;
 				Pen[] pens = new Pen[32];
 				for (int i = 0; i < pens.Length; i++)
 				{
-					// stronger burn = stronger contrast against the plate: bright on the dark plate, dark on the light plate
-					int v = Theme.Dark ? 140 + (115 * i) / (pens.Length - 1) : 175 - (155 * i) / (pens.Length - 1);
-					pens[i] = new Pen(Color.FromArgb(255, v, Math.Min(255, v + 6), Math.Min(255, v + 14)), 1.2f);
+					// theme-neutral mask: white with the burn strength as alpha; it is recoloured when drawn (see InkAttrs)
+					int alpha = 120 + (135 * i) / (pens.Length - 1);
+					pens[i] = new Pen(Color.FromArgb(alpha, 255, 255, 255), 1.2f);
 				}
 				using (Graphics g = Graphics.FromImage(bmp))
 				{
 					g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
 					bool rel = false; float x = 0, y0 = 0, sv = -1; int motion = 0; bool lon = true;
 					float top = orig.Y + orig.Height;
-					foreach (GrblCommand cmd in core.LoadedFile)
+					foreach (string line in lines)
 					{
 						float px = x, py = y0;
-						string tx = cmd.Command ?? ""; int cc = tx.IndexOfAny(new[] { ';', '(' }); if (cc >= 0) tx = tx.Substring(0, cc);
+						string tx = line ?? ""; int cc = tx.IndexOfAny(new[] { ';', '(' }); if (cc >= 0) tx = tx.Substring(0, cc);
 						ParseLaser(tx, ref sv, ref lon);
-						if (!WorkArea.ParseMove(cmd.Command, ref rel, ref x, ref y0, ref motion)) continue;
+						if (!WorkArea.ParseMove(line, ref rel, ref x, ref y0, ref motion)) continue;
 						if (motion < 1 || motion > 3 || !lon || sv == 0) continue;
 						float lvl = sv < 0 ? 1f : Math.Min(1f, sv / maxS);
 						int pi = Math.Max(0, Math.Min(pens.Length - 1, (int)(lvl * (pens.Length - 1))));
@@ -642,28 +932,28 @@ rect = orig;
 					for (int i = 1; i < ys.Count; i++) df.Add(ys[i] - ys[i - 1]);
 					df.Sort();
 					detSpacing = df[df.Count / 2] / 1000f;
-					if (detSpacing >= 0.02f && detSpacing <= 2f) nLine.Value = (decimal)Math.Round(detSpacing, 2);
+					if (!quiet && detSpacing >= 0.02f && detSpacing <= 2f) nLine.Value = (decimal)Math.Round(detSpacing, 2);
 				}
 			}
 			catch { if (designBmp != null) { designBmp.Dispose(); designBmp = null; } noInk = true; }
 		}
 
-		private bool LoadDesign()
+		private bool LoadDesign(List<string> lines)
 		{
-			if (core.LoadedFile == null || core.LoadedFile.Count == 0) return false;
+			if (lines == null || lines.Count == 0) return false;
 			float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
 			bool rel = false; float x = 0, y0 = 0; int motion = 0;
 			maxS = 1;
 			float sv = -1; bool lon = true;   // modal S and laser on/off: blank (S0) background is not part of the design
 			List<PointF> cur = null;
-			int n = core.LoadedFile.Count, stride = Math.Max(1, n / 20000), i = 0;
-			foreach (GrblCommand cmd in core.LoadedFile)
+			int n = lines.Count, stride = Math.Max(1, n / 20000), i = 0;
+			foreach (string line in lines)
 			{
 				i++;
 				float px = x, py = y0;
-				string tx = cmd.Command ?? ""; int cc = tx.IndexOfAny(new[] { ';', '(' }); if (cc >= 0) tx = tx.Substring(0, cc);
+				string tx = line ?? ""; int cc = tx.IndexOfAny(new[] { ';', '(' }); if (cc >= 0) tx = tx.Substring(0, cc);
 				ParseLaser(tx, ref sv, ref lon);
-				if (!WorkArea.ParseMove(cmd.Command, ref rel, ref x, ref y0, ref motion)) continue;
+				if (!WorkArea.ParseMove(line, ref rel, ref x, ref y0, ref motion)) continue;
 				if (motion >= 1 && motion <= 3 && lon && sv != 0)
 				{
 					if (sv > maxS) maxS = sv;
@@ -698,6 +988,7 @@ rect = orig;
 			updating = true;
 			if (hasDesign)
 			{
+				if (cbInvert != null && cbInvert.Checked != invert) cbInvert.Checked = invert;
 				PointF c = Ctr;
 				nX.Value = Clamp(c.X); nY.Value = Clamp(c.Y); nW.Value = Clamp(rect.Width); nH.Value = Clamp(rect.Height);
 				angle = NormAngle(angle);
@@ -843,6 +1134,21 @@ rect = orig;
 			return new PointF(n.X + up.X * 28, n.Y - up.Y * 28);
 		}
 
+		private void DrawBmp(Graphics g, Bitmap bmp, RectangleF rc, float ang, bool inv)
+		{
+			PointF cs0 = ToScr(rc.X + rc.Width / 2, rc.Y + rc.Height / 2);
+			float dw = rc.Width * scale, dh = rc.Height * scale;
+			System.Drawing.Drawing2D.GraphicsState gs = g.Save();
+			g.TranslateTransform(cs0.X, cs0.Y);
+			g.RotateTransform(-ang);
+			g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+			g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+			using (System.Drawing.Imaging.ImageAttributes ink = InkAttrs(inv))
+				g.DrawImage(bmp, new PointF[] { new PointF(-dw / 2, -dh / 2), new PointF(dw / 2, -dh / 2), new PointF(-dw / 2, dh / 2) },
+					new RectangleF(1, 1, bmp.Width - 2, bmp.Height - 2), GraphicsUnit.Pixel, ink);
+			g.Restore(gs);
+		}
+
 		private void PaintCanvas(object s, PaintEventArgs e)
 		{
 			Graphics g = e.Graphics;
@@ -899,20 +1205,17 @@ rect = orig;
 			{
 				RectangleF rbx = RotBox();
 				bool bad = outsideMaterial || rbx.Left < p.Left - 0.05f || rbx.Right > p.Right + 0.05f || rbx.Top < p.Top - 0.05f || rbx.Bottom > p.Bottom + 0.05f;
+				for (int si = 0; si < slots.Count; si++)
+				{
+					Item o = slots[si]; if (o == null) continue;   // the other designs on the plate
+					if (o.Bmp != null) DrawBmp(g, o.Bmp, o.Rect, o.Angle, o.Invert);
+					PointF[] oc = ItemCorners(o); PointF[] os = new PointF[4];
+					for (int q = 0; q < 4; q++) os[q] = ToScr(oc[q].X, oc[q].Y);
+					using (Pen op2 = new Pen(Theme.Dim) { DashStyle = System.Drawing.Drawing2D.DashStyle.Dot }) g.DrawPolygon(op2, os);
+				}
 				Bitmap shown = designBmp;
 				if (cbSim.Checked && designBmp != null) { if (simDirty || simBmp == null) BuildSim(); if (simBmp != null) shown = simBmp; }
-				if (shown != null)
-				{
-					PointF cs0 = ToScr(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
-					float dw = rect.Width * scale, dh = rect.Height * scale;
-					System.Drawing.Drawing2D.GraphicsState gs = g.Save();
-					g.TranslateTransform(cs0.X, cs0.Y);
-					g.RotateTransform(-angle);
-					g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-					g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
-					g.DrawImage(shown, new RectangleF(-dw / 2, -dh / 2, dw, dh), new RectangleF(1, 1, shown.Width - 2, shown.Height - 2), GraphicsUnit.Pixel);
-					g.Restore(gs);
-				}
+				if (shown != null) DrawBmp(g, shown, rect, angle, invert);
 				if (shown == null || noInk)
 				{
 					PointF cm = ToScr(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
@@ -966,7 +1269,9 @@ rect = orig;
 			canvas.Focus();
 			if (e.Button == MouseButtons.Middle) { panning = true; panFrom = e.Location; pan0 = new PointF(panX, panY); canvas.Cursor = Cursors.Hand; return; }
 			if (e.Button != MouseButtons.Left) { drag = Drag.None; return; }
-			drag = Hit(e.Location); dragStartWork = ToWork(e.Location); dragStartRect = rect;
+			drag = Hit(e.Location);
+			if (drag == Drag.None && hasDesign) { int oi = HitOther(ToWork(e.Location)); if (oi >= 0) { SelectSlot(oi); drag = Hit(e.Location); } }
+			dragStartWork = ToWork(e.Location); dragStartRect = rect;
 			bool wasM = matSelected, wasD = designSelected;
 			designSelected = drag != Drag.None;
 			matSelected = drag == Drag.None && WorkMaterial.Has && WorkMaterial.Contains(dragStartWork, core.WorkingOffset);   // click the material to select it: drag moves it, Delete removes it
@@ -1046,7 +1351,7 @@ PointF w = ToWork(e.Location);
 			if (!hasDesign) return;
 			if (!core.CanLoadNewFile) { MessageBox.Show("Wait until the current job or load has finished.", "Plate view"); return; }
 			string path = WriteTransformed();
-			if (path != null) { selfLoadUntil = DateTime.UtcNow.AddSeconds(4); core.OpenFile(path); }
+			if (path != null) { selfPath = path; selfLoadUntil = DateTime.UtcNow.AddSeconds(4); core.OpenFile(path); }
 		}
 
 			private static readonly Regex SWord = new Regex(@"(?<![A-Za-z])S\s*(-?\d*\.?\d+)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -1088,10 +1393,29 @@ PointF w = ToWork(e.Location);
 		{
 			try
 			{
-				if (src.Count == 0) return null;
+				List<Item> all = new List<Item>();
+				for (int i = 0; i < slots.Count; i++) all.Add(slots[i] ?? ReadFields());
+				bool rmBg = cbBg != null && cbBg.Checked;
+				StringBuilder sb = new StringBuilder();
+				foreach (Item it in all) if (it.Src.Count > 0) AppendItem(sb, it, rmBg);
+				if (sb.Length == 0) return null;
+				string last = Settings.GetObject<string>("Core.LastOpenFile", null);
+				string name = string.IsNullOrEmpty(last) ? "job" : Path.GetFileNameWithoutExtension(last).Replace("_placed", "");
+				string path = Path.Combine(Path.GetTempPath(), name + "_placed.nc");
+				File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+				return path;
+			}
+			catch (Exception ex) { MessageBox.Show("Could not write the placed G-code: " + ex.Message, "Plate view"); return null; }
+		}
+
+
+		// writes one design, moved / scaled / rotated (and inverted) to where it sits on the plate
+		private void AppendItem(StringBuilder sb, Item it, bool rmBg)
+		{
+			List<string> src = it.Src; RectangleF rect = it.Rect, orig = it.Orig; float angle = it.Angle;
 				float sx = rect.Width / orig.Width, sy = rect.Height / orig.Height;
 				RectangleF rc = rect, og = orig;
-				PointF cen = Ctr;
+				PointF cen = it.Ctr;
 				double ca = Math.Cos(angle * Math.PI / 180), sa = Math.Sin(angle * Math.PI / 180);
 				Func<float, float, PointF> T = delegate (float x, float yy)
 				{
@@ -1111,9 +1435,7 @@ PointF w = ToWork(e.Location);
 				}
 				bool rel = false;
 				float sMod = -1; bool lOn = true; int mot = 0;
-				bool rmBg = cbBg != null && cbBg.Checked;
 				float cx = 0, cy = 0;   // current point in the file's own coordinates
-				StringBuilder sb = new StringBuilder();
 				for (int li = 0; li < src.Count; li++)
 				{
 					string line = src[li], body = line, tail = "";
@@ -1156,10 +1478,17 @@ PointF w = ToWork(e.Location);
 								add += " I" + t.X.ToString("0.###", CultureInfo.InvariantCulture) + " J" + t.Y.ToString("0.###", CultureInfo.InvariantCulture);
 							}
 							body = Axis.Replace(body, "").TrimEnd() + add;
+							float sEff = sMod;
+							if (it.Invert && (hx || hy) && mot >= 1 && mot <= 3 && lOn && sMod >= 0)
+							{
+								// invert: burn where the picture was light, leave dark parts alone
+								sEff = Math.Max(0f, it.MaxS - sMod);
+								body = SWord.Replace(body, "").TrimEnd() + " S" + sEff.ToString("0.##", CultureInfo.InvariantCulture);
+							}
 							if (rmBg && (hx || hy) && mot >= 1 && mot <= 3)
 							{
 								// blank background (laser at S0) is travelled with a rapid, not scanned; every move keeps an explicit G word so nothing depends on the modal state
-								bool burn = lOn && sMod != 0;
+								bool burn = lOn && sEff != 0;
 								bool explicitG = DrawMove.IsMatch(body) || RapidMove.IsMatch(body);
 								if (mot == 1 && !burn) body = explicitG ? G1Word.Replace(body, "G0", 1) : "G0 " + body.TrimStart();
 								else if (!explicitG) body = "G" + mot + " " + body.TrimStart();
@@ -1168,13 +1497,6 @@ PointF w = ToWork(e.Location);
 					}
 					sb.Append(body).Append(tail).Append("\r\n");
 				}
-				string last = Settings.GetObject<string>("Core.LastOpenFile", null);
-				string name = string.IsNullOrEmpty(last) ? "job" : Path.GetFileNameWithoutExtension(last).Replace("_placed", "");
-				string path = Path.Combine(Path.GetTempPath(), name + "_placed.nc");
-				File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
-				return path;
-			}
-			catch (Exception ex) { MessageBox.Show("Could not write the placed G-code: " + ex.Message, "Plate view"); return null; }
 		}
 
 		private class DoubleBufferedPanel : Panel

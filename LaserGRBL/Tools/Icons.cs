@@ -159,6 +159,22 @@ namespace LaserGRBL
 						g.DrawLine(pen, 14f, 10f, 15f, 10f);
 						g.DrawLine(pen, 7f, 14f, 17f, 14f);
 						break;
+					case "copy":
+						Round(g, 9f, 9f, 12f, 12f, 2f, false, pen, br);
+						Round(g, 3f, 3f, 12f, 12f, 2f, false, pen, br);
+						break;
+					case "help":
+						g.DrawEllipse(pen, 3f, 3f, 18f, 18f);
+						g.DrawLines(pen, new PointF[] { new PointF(9.3f, 9.5f), new PointF(9.8f, 8f), new PointF(12f, 7.2f), new PointF(14.2f, 8f), new PointF(14.7f, 9.7f), new PointF(12f, 12f), new PointF(12f, 13.8f) });
+						g.FillEllipse(br, 11.2f, 16f, 1.7f, 1.7f);
+						break;
+					case "lines":
+						g.DrawLine(pen, 4f, 5f, 20f, 5f);
+						g.DrawLine(pen, 4f, 9f, 20f, 9f);
+						g.DrawLine(pen, 4f, 13f, 20f, 13f);
+						g.DrawLine(pen, 4f, 17f, 20f, 17f);
+						g.DrawLine(pen, 4f, 21f, 20f, 21f);
+						break;
 				}
 			}
 			g.Restore(gs);
@@ -241,7 +257,9 @@ namespace LaserGRBL
 			else
 			{
 				float isz = Math.Min(26f, Height - 14f);
-				if (label.Length == 0) UiIcons.Draw(g, Icon, new RectangleF((Width - isz) / 2f, (Height - isz) / 2f, isz, isz), ic, 2f);
+				if (string.IsNullOrEmpty(Icon))
+					TextRenderer.DrawText(g, label, InlineFont, new Rectangle(0, 0, Width, Height), fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+				else if (label.Length == 0) UiIcons.Draw(g, Icon, new RectangleF((Width - isz) / 2f, (Height - isz) / 2f, isz, isz), ic, 2f);
 				else
 				{
 					UiIcons.Draw(g, Icon, new RectangleF(12f, (Height - isz) / 2f, isz, isz), ic, 2f);

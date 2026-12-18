@@ -238,6 +238,7 @@
     <Compile Include="Tools\Theme.cs" />
     <Compile Include="Tools\Workbench.cs" />
     <Compile Include="Tools\Icons.cs" />
+    <Compile Include="Tools\GuideForm.cs" />
     <Compile Include="Tools\TextForm.cs">
       <SubType>Form</SubType>
     </Compile>
