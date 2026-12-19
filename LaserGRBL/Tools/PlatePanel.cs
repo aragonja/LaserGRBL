@@ -70,6 +70,22 @@ namespace LaserGRBL
 		public static void ShowSection(string key) { if (instance != null) instance.SetCtx(key); }
 		// the next file that loads (picture or text) is added to the plate as another design instead of replacing the current one
 		public static void BeginAdd() { if (instance != null && instance.hasDesign) { instance.addNext = true; instance.addUntil = DateTime.UtcNow.AddMinutes(3); } }
+		public static bool Grouped { get { return instance != null && instance.grouped; } }
+		public static bool PendingApply { get { return instance != null && instance.applyDue != DateTime.MaxValue; } }
+		public static void ToggleGroup()
+		{
+			if (instance == null) return;
+			if (!instance.grouped && !(instance.hasDesign && (instance.slots.Count > 1 || WorkMaterial.Has)))
+			{ MessageBox.Show("Add at least two things first (for example an image and text, or a design and the work material), then group them.", "Group"); return; }
+			instance.grouped = !instance.grouped; instance.canvas.Invalidate();
+		}
+		// called when Start engraving is pressed: if the live laser head is following the design, switch it off and send the head home
+		public static bool StopLiveForStart()
+		{
+			if (instance == null || instance.cbLive == null || !instance.cbLive.Checked || !instance.liveActive) return false;
+			instance.cbLive.Checked = false;   // the change handler sends the head back to the work origin
+			return true;
+		}
 		public static void Duplicate() { if (instance != null) instance.DuplicateDesign(); }
 		public static void ResetZoom() { if (instance != null) instance.ResetView(); }
 		public static void MaterialRectangle() { if (instance != null) instance.MaterialRect(); }
@@ -109,7 +125,7 @@ namespace LaserGRBL
 		private Label lblInfo, lblMat, lblEmpty;
 		private NumericUpDown nMW, nMH, nMX, nMY;
 		private CheckBox cbMatLock;
-		private bool addNext; private DateTime addUntil = DateTime.MinValue;
+		private bool addNext, grouped; private DateTime addUntil = DateTime.MinValue;
 		private readonly Timer tick = new Timer();
 
 		private Brush hudBrush = new SolidBrush(Theme.Dim), textBrush = new SolidBrush(Theme.Text);
@@ -118,7 +134,8 @@ namespace LaserGRBL
 		private readonly List<PointF[]> strokes = new List<PointF[]>();
 		private bool outsideMaterial;
 
-		private enum Drag { None, Move, NW, N, NE, E, SE, S, SW, W, Rotate, MoveMat }
+		private enum Drag { None, Move, NW, N, NE, E, SE, S, SW, W, Rotate, MoveMat, ResizeMat }
+		private int matHandle; private RectangleF matBounds0;
 		private Drag drag = Drag.None;
 		private PointF dragStartWork;
 		private RectangleF dragStartRect;
@@ -265,7 +282,7 @@ namespace LaserGRBL
 			WorkArea.Changed += delegate { Redraw(); };
 			WorkMaterial.Changed += delegate { Redraw(); OutlineBeamCheck(); };
 			tick.Interval = 200;
-			tick.Tick += delegate { if (dirty && !WorkArea.Busy) ReloadIfNeeded(); UpdateMatLabel(); UpdateSimLabel(); AutoApplyTick(); canvas.Invalidate(); };
+			tick.Tick += delegate { if (Workbench.Starting) return; if (dirty && !WorkArea.Busy) ReloadIfNeeded(); UpdateMatLabel(); UpdateSimLabel(); AutoApplyTick(); canvas.Invalidate(); };
 		}
 
 		private void ApplyTheme()
@@ -608,6 +625,7 @@ namespace LaserGRBL
 				cm.Items.Add("Center on plate", null, delegate { CenterOnPlate(); });
 				if (WorkMaterial.Has) cm.Items.Add("Center on material", null, delegate { CenterOnMaterial(); });
 				cm.Items.Add("Fit to plate", null, delegate { FitTo(PlateOnly()); });
+				if (WorkMaterial.Has) cm.Items.Add("Fit to material", null, delegate { FitTo(WorkMaterial.BoundsWork(core.WorkingOffset)); });
 				cm.Items.Add("Rotate -90", null, delegate { angle = NormAngle(angle - 90); Sync(true); });
 				cm.Items.Add("Rotate +90", null, delegate { angle = NormAngle(angle + 90); Sync(true); });
 				cm.Items.Add("No rotation", null, delegate { angle = 0; Sync(true); });
@@ -717,7 +735,7 @@ namespace LaserGRBL
 		{
 			using (SaveFileDialog dlg = new SaveFileDialog())
 			{
-				dlg.Filter = "Laser workspace (*.lgws)|*.lgws"; dlg.InitialDirectory = WsDir(); dlg.FileName = "workspace"; dlg.DefaultExt = "lgws";
+				dlg.Filter = "Laser workspace (*.lgws)|*.lgws"; dlg.InitialDirectory = WsDir(); dlg.FileName = "workspace"; dlg.DefaultExt = "lgws"; dlg.RestoreDirectory = true;
 				if (dlg.ShowDialog(FindForm()) != DialogResult.OK) return;
 				try
 				{
@@ -726,6 +744,7 @@ namespace LaserGRBL
 					sb.Append("TTS5S-WORKSPACE 2\r\n");
 					sb.AppendFormat(ic, "area={0};{1};{2}\r\n", WorkArea.SavedW, WorkArea.SavedH, WorkArea.Buffer);
 					sb.Append("material=").Append(WorkMaterial.Serialize()).Append("\r\n");
+					sb.Append("grouped=").Append(grouped ? "1" : "0").Append("\r\n");
 					if (hasDesign)
 						for (int si = 0; si < slots.Count; si++)
 						{
@@ -750,7 +769,7 @@ namespace LaserGRBL
 		{
 			using (OpenFileDialog dlg = new OpenFileDialog())
 			{
-				dlg.Filter = "Laser workspace (*.lgws)|*.lgws"; dlg.InitialDirectory = WsDir();
+				dlg.Filter = "Laser workspace (*.lgws)|*.lgws"; dlg.InitialDirectory = WsDir(); dlg.RestoreDirectory = true;
 				if (dlg.ShowDialog(FindForm()) != DialogResult.OK) return;
 				try
 				{
@@ -777,6 +796,7 @@ namespace LaserGRBL
 						string k = l.Substring(0, eq), v = l.Substring(eq + 1);
 						string[] f = v.Split(';');
 						if (k == "material") mat = v;
+						else if (k == "grouped" && cur == null) grouped = v == "1";
 						else if (k == "name" && cur != null) cur.Name = v;
 						else if (k == "flipx" && cur != null) cur.FlipH = v == "1";
 						else if (k == "flipy" && cur != null) cur.FlipV = v == "1";
@@ -1305,6 +1325,8 @@ namespace LaserGRBL
 			}
 			if (mw.Length > 0)
 				for (int i = 0; i < mw.Length; i++) { PointF q = ToScr(mw[i].X, mw[i].Y); g.FillEllipse(Brushes.Gold, q.X - 4, q.Y - 4, 8, 8); }
+			if (matSelected && WorkMaterial.Has && !WorkMaterial.Capturing)
+				foreach (PointF hq in MatHandlePts()) { g.FillRectangle(Brushes.White, hq.X - 5, hq.Y - 5, 10, 10); g.DrawRectangle(Pens.Goldenrod, hq.X - 5, hq.Y - 5, 10, 10); }
 
 			// design
 			if (hasDesign)
@@ -1322,6 +1344,19 @@ namespace LaserGRBL
 				Bitmap shown = designBmp;
 				if (cbSim.Checked && designBmp != null) { if (simDirty || simBmp == null) BuildSim(); if (simBmp != null) shown = simBmp; }
 				if (shown != null) DrawBmp(g, shown, rect, angle, flipH, flipV);
+				if (grouped)
+				{
+					float gx0 = float.MaxValue, gy0 = float.MaxValue, gx1 = float.MinValue, gy1 = float.MinValue;
+					List<PointF> gp = new List<PointF>();
+					RectangleF ab = RotBox(); gp.Add(new PointF(ab.Left, ab.Top)); gp.Add(new PointF(ab.Right, ab.Bottom));
+					foreach (Item o in slots) if (o != null) gp.AddRange(ItemCorners(o));
+					if (WorkMaterial.Has) { RectangleF mb = WorkMaterial.BoundsWork(core.WorkingOffset); gp.Add(new PointF(mb.Left, mb.Top)); gp.Add(new PointF(mb.Right, mb.Bottom)); }
+					foreach (PointF q in gp) { gx0 = Math.Min(gx0, q.X); gy0 = Math.Min(gy0, q.Y); gx1 = Math.Max(gx1, q.X); gy1 = Math.Max(gy1, q.Y); }
+					PointF ga = ToScr(gx0, gy1), gb = ToScr(gx1, gy0);
+					using (Pen gpn = new Pen(Theme.Accent, 2f) { DashStyle = System.Drawing.Drawing2D.DashStyle.Dash })
+						g.DrawRectangle(gpn, ga.X - 6, ga.Y - 6, gb.X - ga.X + 12, gb.Y - ga.Y + 12);
+					using (Brush gbr = new SolidBrush(Theme.Accent)) g.DrawString("GROUP: moves together", Font, gbr, ga.X - 6, ga.Y - 24);
+				}
 				if (shown == null || noInk)
 				{
 					PointF cm = ToScr(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
@@ -1357,6 +1392,21 @@ namespace LaserGRBL
 			g.DrawString(WorkArea.Calibrated ? "Scroll = zoom, middle-drag = pan, Home = reset view. Double-click an empty spot to move the head there (laser off). Click an item then Delete / arrows." : "Calibrate the work area to enable click-to-move.", Font, hudBrush, 8, canvas.Height - 20);
 		}
 
+		// the eight resize handles of the selected work material (screen points: NW N NE E SE S SW W)
+		private PointF[] MatHandlePts()
+		{
+			RectangleF b = WorkMaterial.BoundsWork(core.WorkingOffset);
+			float l = b.Left, r = b.Right, lo = b.Top, hi = b.Bottom, mx = (l + r) / 2f, my = (lo + hi) / 2f;
+			return new[] { ToScr(l, hi), ToScr(mx, hi), ToScr(r, hi), ToScr(r, my), ToScr(r, lo), ToScr(mx, lo), ToScr(l, lo), ToScr(l, my) };
+		}
+		private int MatHandleAt(Point m)
+		{
+			if (!matSelected || !WorkMaterial.Has) return -1;
+			PointF[] hs = MatHandlePts();
+			for (int i = 0; i < hs.Length; i++) if (Math.Abs(m.X - hs[i].X) <= 8 && Math.Abs(m.Y - hs[i].Y) <= 8) return i;
+			return -1;
+		}
+
 		private Drag Hit(Point m)
 		{
 			if (!hasDesign) return Drag.None;
@@ -1372,11 +1422,21 @@ namespace LaserGRBL
 			return Drag.None;
 		}
 
+		// shift every design (the selected one and the others) by the same amount
+		private void MoveDesigns(float dx, float dy)
+		{
+			rect.X += dx; rect.Y += dy;
+			foreach (Item o in slots) if (o != null) o.Rect = new RectangleF(o.Rect.X + dx, o.Rect.Y + dy, o.Rect.Width, o.Rect.Height);
+			Sync(false);
+		}
+
 		private void CanvasDown(object s, MouseEventArgs e)
 		{
 			canvas.Focus();
 			if (e.Button == MouseButtons.Middle) { panning = true; panFrom = e.Location; pan0 = new PointF(panX, panY); canvas.Cursor = Cursors.Hand; return; }
 			if (e.Button != MouseButtons.Left) { drag = Drag.None; return; }
+			int mhi = MatHandleAt(e.Location);
+			if (mhi >= 0) { drag = Drag.ResizeMat; matHandle = mhi; matBounds0 = WorkMaterial.BoundsWork(core.WorkingOffset); dragStartWork = ToWork(e.Location); return; }
 			drag = Hit(e.Location);
 			if (drag == Drag.None && hasDesign) { int oi = HitOther(ToWork(e.Location)); if (oi >= 0) { SelectSlot(oi); drag = Hit(e.Location); } }
 			dragStartWork = ToWork(e.Location); dragStartRect = rect;
@@ -1387,13 +1447,15 @@ namespace LaserGRBL
 			if (wasM != matSelected || wasD != designSelected) { canvas.Invalidate(); UpdateMatLabel(); }
 		}
 
-		private void CanvasUp(object s, MouseEventArgs e) { if (panning) { panning = false; canvas.Cursor = Cursors.Default; return; } if (drag == Drag.MoveMat) { WorkMaterial.Commit(); drag = Drag.None; return; } if (e.Button == MouseButtons.Right) { ShowContext(e.Location); return; } if (drag != Drag.None) { LiveJog(true); drag = Drag.None; QueueApply(); } drag = Drag.None; }
+		private void CanvasUp(object s, MouseEventArgs e) { if (panning) { panning = false; canvas.Cursor = Cursors.Default; return; } if (drag == Drag.MoveMat || drag == Drag.ResizeMat) { WorkMaterial.Commit(); drag = Drag.None; if (grouped && hasDesign) { LiveJog(true); QueueApply(); } return; } if (e.Button == MouseButtons.Right) { ShowContext(e.Location); return; } if (drag != Drag.None) { LiveJog(true); drag = Drag.None; QueueApply(); } drag = Drag.None; }
 
 		private void CanvasMove(object s, MouseEventArgs e)
 		{
 if (panning) { panX = pan0.X + (e.X - panFrom.X); panY = pan0.Y + (e.Y - panFrom.Y); canvas.Invalidate(); return; }
 			if (drag == Drag.None)
 			{
+				int mh0 = MatHandleAt(e.Location);
+				if (mh0 >= 0) { canvas.Cursor = (mh0 == 1 || mh0 == 5) ? Cursors.SizeNS : (mh0 == 3 || mh0 == 7) ? Cursors.SizeWE : (mh0 == 0 || mh0 == 4) ? Cursors.SizeNWSE : Cursors.SizeNESW; return; }
 				Drag h = Hit(e.Location);
 				canvas.Cursor = (h == Drag.None && WorkMaterial.Has && WorkMaterial.Contains(ToWork(e.Location), core.WorkingOffset)) ? Cursors.SizeAll : h == Drag.Rotate ? Cursors.Hand : h == Drag.Move ? Cursors.SizeAll : h == Drag.None ? Cursors.Default :
 					(h == Drag.N || h == Drag.S) ? Cursors.SizeNS : (h == Drag.E || h == Drag.W) ? Cursors.SizeWE :
@@ -1402,7 +1464,33 @@ if (panning) { panX = pan0.X + (e.X - panFrom.X); panY = pan0.Y + (e.Y - panFrom
 			}
 			if (e.Button != MouseButtons.Left) { drag = Drag.None; return; }
 PointF w = ToWork(e.Location);
-			if (drag == Drag.MoveMat) { WorkMaterial.Translate(w.X - matLast.X, w.Y - matLast.Y); matLast = w; return; }
+			if (drag == Drag.ResizeMat)
+			{
+				float ml = matBounds0.Left, mr = matBounds0.Right, mlo = matBounds0.Top, mhi = matBounds0.Bottom;
+				bool west = matHandle == 0 || matHandle == 6 || matHandle == 7, east = matHandle == 2 || matHandle == 3 || matHandle == 4;
+				bool north = matHandle == 0 || matHandle == 1 || matHandle == 2, south = matHandle == 4 || matHandle == 5 || matHandle == 6;
+				if (west) ml = Math.Min(w.X, mr - 5);
+				if (east) mr = Math.Max(w.X, ml + 5);
+				if (south) mlo = Math.Min(w.Y, mhi - 5);
+				if (north) mhi = Math.Max(w.Y, mlo + 5);
+				if (cbMatLock != null && cbMatLock.Checked && (west || east) && (north || south))
+				{
+					float ratio = matBounds0.Width / matBounds0.Height, nw = mr - ml, nh = mhi - mlo;
+					if (nw / ratio > nh) nh = nw / ratio; else nw = nh * ratio;
+					if (west) ml = mr - nw; else mr = ml + nw;
+					if (south) mlo = mhi - nh; else mhi = mlo + nh;
+				}
+				GPoint wo = core.WorkingOffset;
+				WorkMaterial.SetBounds(new RectangleF(ml + wo.X, mlo + wo.Y, mr - ml, mhi - mlo));
+				return;
+			}
+			if (drag == Drag.MoveMat)
+			{
+				float mx = w.X - matLast.X, my = w.Y - matLast.Y;
+				WorkMaterial.Translate(mx, my); matLast = w;
+				if (grouped && hasDesign) MoveDesigns(mx, my);   // grouped: the designs go with the material
+				return;
+			}
 			RectangleF r = dragStartRect;
 			float dx = w.X - dragStartWork.X, dy = w.Y - dragStartWork.Y;
 			PointF c0 = new PointF(dragStartRect.X + dragStartRect.Width / 2, dragStartRect.Y + dragStartRect.Height / 2);
@@ -1414,7 +1502,16 @@ PointF w = ToWork(e.Location);
 				Sync(true);
 				return;
 			}
-			if (drag == Drag.Move) { r.X += dx; r.Y += dy; }
+			if (drag == Drag.Move)
+			{
+				r.X += dx; r.Y += dy;
+				if (grouped)
+				{
+					float gx = r.X - rect.X, gy = r.Y - rect.Y;   // the rest of the group follows the one being dragged
+					foreach (Item o in slots) if (o != null) o.Rect = new RectangleF(o.Rect.X + gx, o.Rect.Y + gy, o.Rect.Width, o.Rect.Height);
+					if (WorkMaterial.Has) WorkMaterial.Translate(gx, gy);
+				}
+			}
 			else
 			{
 				PointF lq = Rot(new PointF(w.X - c0.X, w.Y - c0.Y), -angle);

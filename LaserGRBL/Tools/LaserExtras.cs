@@ -571,6 +571,9 @@ namespace LaserGRBL
 		}
 
 		internal static bool FocusIsOn { get { return focusOn; } }
+		internal static void FocusOff() { if (focusOn) SetFocus(false, false); }
+		internal static int JobSpeed { get { return core != null ? core.TOverrideG1 : 100; } set { if (core != null) core.TOverrideG1 = value; } }
+		internal static int JobPower { get { return core != null ? core.TOverrideS : 100; } set { if (core != null) { core.TOverrideS = value; RefreshPower(); } } }
 
 		internal static void ToggleFocus() { SetFocus(!focusOn, true); }
 

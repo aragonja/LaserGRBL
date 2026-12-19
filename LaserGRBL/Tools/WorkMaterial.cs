@@ -76,6 +76,17 @@ namespace LaserGRBL
 		}
 		public static void Commit() { Save(); }
 
+		// stretch the outline so its bounding box becomes this rectangle (machine mm)
+		public static void SetBounds(RectangleF nb)
+		{
+			if (pts.Count < 3 || nb.Width < 1 || nb.Height < 1) return;
+			float x0 = float.MaxValue, y0 = float.MaxValue, x1 = float.MinValue, y1 = float.MinValue;
+			foreach (PointF p in pts) { x0 = Math.Min(x0, p.X); y0 = Math.Min(y0, p.Y); x1 = Math.Max(x1, p.X); y1 = Math.Max(y1, p.Y); }
+			float bw = x1 - x0, bh = y1 - y0; if (bw < 0.001f || bh < 0.001f) return;
+			for (int i = 0; i < pts.Count; i++) pts[i] = new PointF(nb.Left + (pts[i].X - x0) / bw * nb.Width, nb.Top + (pts[i].Y - y0) / bh * nb.Height);
+			Tie(); Raise();
+		}
+
 		// change the size of the outline, keeping its centre where it is (machine mm)
 		public static void Resize(float newW, float newH)
 		{

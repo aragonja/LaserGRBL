@@ -17,7 +17,7 @@ namespace LaserGRBL
 		private static TileButton btnMenu, btnGo, btnConn, btnTheme, btnDrawer, btnSave, btnOpen, btnHelp;
 		private static string lastKind = "?"; private static bool lastHas;
 		private static TileButton btnPlate, btn3d, btnReset, tabDesign, tabMachine;
-		private static TileButton btnFocus, btnTrace;
+		private static TileButton btnFocus, btnTrace, btnGroup;
 		private static Label lblTitle, lblLayers;
 		private static ListBox objects;
 		private static Panel side;
@@ -55,7 +55,7 @@ namespace LaserGRBL
 				built = true;
 				form.ResumeLayout(true);
 
-				tick = new System.Windows.Forms.Timer(); tick.Interval = 300; tick.Tick += delegate { Refresh(); }; tick.Start();
+				tick = new System.Windows.Forms.Timer(); tick.Interval = 300; tick.Tick += delegate { if (!Starting) Refresh(); }; tick.Start();
 				form.KeyPreview = true;
 				form.KeyDown += delegate (object s, KeyEventArgs e) { if (e.KeyCode == Keys.F10 && menu != null) { menu.Visible = !menu.Visible; e.Handled = true; } };
 				PlatePanel.StateChanged += delegate { Refresh(); };
@@ -123,14 +123,145 @@ namespace LaserGRBL
 			topBar.Controls.Add(r);
 		}
 
+		private static readonly string[] StartLogPaths = { @"D:\Dev\LaserGRBL\tts5s_start.log", System.IO.Path.Combine(System.IO.Path.GetTempPath(), "tts5s_start.log") };
+		private static void StartLog(string msg)
+		{
+			foreach (string pth in StartLogPaths)
+				try { System.IO.File.AppendAllText(pth, DateTime.Now.ToString("HH:mm:ss.fff") + "  " + msg + "\r\n"); } catch { }
+		}
+		private static string CoreState()
+		{
+			try { return "status=" + core.MachineStatus + " connected=" + core.IsConnected + " canSendFile=" + core.CanSendFile + " inProgram=" + core.InProgram + " lines=" + (core.LoadedFile == null ? -1 : core.LoadedFile.Count) + " ovS=" + core.OverrideS + "/" + core.TOverrideS + " ovF=" + core.OverrideG1 + "/" + core.TOverrideG1 + " focus=" + LaserExtras.FocusIsOn; }
+			catch (Exception ex) { return "state error " + ex.Message; }
+		}
+		private static void LogJobHead()
+		{
+			try
+			{
+				int n = 0, m3 = 0, m5 = 0; string firstLines = "";
+				foreach (GrblCommand c in core.LoadedFile) { if (n < 25) firstLines += "    " + c.Command + "\r\n"; string u = (c.Command ?? "").ToUpperInvariant(); if (u.Contains("M3") || u.Contains("M4")) m3++; if (u.Contains("M5")) m5++; n++; }
+				StartLog("job file: " + n + " lines, laser-on words " + m3 + ", M5 " + m5 + "\r\n" + firstLines);
+			}
+			catch (Exception ex) { StartLog("could not dump job: " + ex.Message); }
+		}
+
 		private static void OnGo()
 		{
 			try
 			{
+				StartLog("Start/Stop clicked  " + CoreState());
 				if (core.CanAbortProgram) { if (MessageBox.Show(form, "Stop the job?", "Stop", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) core.AbortProgram(); }
-				else if (core.CanSendFile) core.RunProgram(form);
+				else if (core.CanSendFile)
+				{
+					if (PlatePanel.PendingApply)
+					{ MessageBox.Show(form, "Your latest changes are still being added to the job. Wait a moment, then click Start engraving again.", "Start engraving", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+					if (PlatePanel.StopLiveForStart())
+					{ MessageBox.Show(form, "The live laser head was following your design. It has been switched off and the head is going back to the work origin.\r\n\r\nWhen it has stopped moving, click Start engraving again.", "Start engraving", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+					LogJobHead();
+					if (!AskPower()) { StartLog("cancelled in power dialog"); return; }
+					StartLog("power dialog done  " + CoreState());
+					if (LaserExtras.FocusIsOn)
+					{
+						// switch the focus beam off first and give the controller time to take M5 / $32=1: starting a job clears the send queue, which would drop them
+						LaserExtras.FocusOff();
+						System.Windows.Forms.Timer st = new System.Windows.Forms.Timer(); st.Interval = 1500;
+						st.Tick += delegate { st.Stop(); st.Dispose(); try { StartLog("running after focus-off  " + CoreState()); if (core.CanSendFile) StartJob(); } catch (Exception ex2) { StartLog("EXCEPTION " + ex2); MessageBox.Show(form, ex2.Message, "Engraving"); } };
+						st.Start();
+						return;
+					}
+					StartJob();
+				}
 			}
-			catch (Exception ex) { MessageBox.Show(form, ex.Message, "Engraving"); }
+			catch (Exception ex) { StartLog("EXCEPTION " + ex); MessageBox.Show(form, ex.Message, "Engraving"); }
+		}
+
+		// when the job power is at 100% (full strength), ask before engraving so a test does not burn at full power by mistake
+		private static bool AskPower()
+		{
+			bool ask = true;
+			try { ask = Settings.GetObject<bool>("TTS5S.AskPower", true); } catch { }
+			if (!ask || LaserExtras.JobPower != 100) return true;
+			using (Form f = new Form())
+			{
+				f.Text = "Set the laser power and speed"; f.FormBorderStyle = FormBorderStyle.FixedDialog; f.StartPosition = FormStartPosition.CenterParent; f.MaximizeBox = false; f.MinimizeBox = false; f.ShowInTaskbar = false;
+				f.ClientSize = new Size(440, 448); f.Name = "roomy"; f.Font = Theme.RUI; f.BackColor = Theme.Panel; f.ForeColor = Theme.Text;
+				Label h = new Label(); h.Text = "Power is at 100%"; h.Tag = "title"; h.Location = new Point(16, 14); h.Size = new Size(408, 30);
+				Label t = new Label(); t.Tag = "dim"; t.Text = "The job will engrave at full programmed power. Pick a power and a speed for this job (percent of what the file asks for), or keep 100%."; t.Location = new Point(16, 48); t.Size = new Size(408, 52);
+				f.Controls.AddRange(new Control[] { h, t });
+				NumericUpDown nPow = PowerRow(f, "Power", 106, new[] { 10, 25, 50, 75, 100 }, 100);
+				NumericUpDown nSpd = PowerRow(f, "Speed", 226, new[] { 25, 50, 75, 100, 150 }, Math.Max(10, Math.Min(200, LaserExtras.JobSpeed)));
+				CheckBox again = new CheckBox(); again.Text = "Do not ask me again"; again.Location = new Point(16, 342); again.Size = new Size(300, 28);
+				TileButton ok = new TileButton(); ok.Text = "Start engraving"; ok.Icon = "play"; ok.Kind = "primary"; ok.Size = new Size(200, 46); ok.Location = new Point(16, 384);
+				TileButton no = new TileButton(); no.Text = "Cancel"; no.Size = new Size(120, 46); no.Location = new Point(224, 384);
+				ok.Click += delegate { f.DialogResult = DialogResult.OK; f.Close(); };
+				no.Click += delegate { f.DialogResult = DialogResult.Cancel; f.Close(); };
+				f.Controls.AddRange(new Control[] { again, ok, no });
+				f.AcceptButton = null; f.CancelButton = null;
+				Theme.Style(f); f.BackColor = Theme.Panel;
+				if (f.ShowDialog(form) != DialogResult.OK) return false;
+				if (again.Checked) { try { Settings.SetObject("TTS5S.AskPower", false); } catch { } }
+				LaserExtras.JobPower = (int)nPow.Value;
+				LaserExtras.JobSpeed = (int)nSpd.Value;
+				return true;
+			}
+		}
+
+		private static NumericUpDown PowerRow(Form f, string label, int y, int[] presets, int initial)
+		{
+			Label l = new Label(); l.Text = label; l.Tag = "h"; l.Location = new Point(16, y); l.Size = new Size(200, 24);
+			NumericUpDown n = new NumericUpDown(); n.Minimum = 10; n.Maximum = 200; n.Value = initial; n.Increment = 5; n.Location = new Point(16, y + 82); n.Size = new Size(90, 30);
+			Label pc = new Label(); pc.Text = "% of the file"; pc.Location = new Point(112, y + 86); pc.Size = new Size(200, 24);
+			f.Controls.AddRange(new Control[] { l, n, pc });
+			for (int i = 0; i < presets.Length; i++)
+			{
+				int pv = presets[i];
+				TileButton pb = new TileButton(); pb.Text = pv + "%"; pb.Size = new Size(76, 40); pb.Location = new Point(16 + i * 82, y + 30);
+				pb.Click += delegate { n.Value = pv; };
+				f.Controls.Add(pb);
+			}
+			return n;
+		}
+
+		internal static bool Starting;
+		private static readonly System.Collections.Generic.List<System.Threading.Timer> dogs = new System.Collections.Generic.List<System.Threading.Timer>();
+
+		private static void StartJob()
+		{
+			// the countdown beep is loaded from a relative path ("Sound\\beep.wav"): make sure the program folder is the current folder
+			try { Environment.CurrentDirectory = AppDomain.CurrentDomain.BaseDirectory; } catch { }
+			Starting = true;   // pause our timers while LaserGRBL's countdown dialog pumps messages
+			try
+			{
+				StartLog("calling RunProgram, cwd=" + Environment.CurrentDirectory);
+				foreach (int sc in new[] { 3, 8, 20 })
+				{
+					int s2 = sc;
+					dogs.Add(new System.Threading.Timer(delegate
+					{
+						bool ok = false;
+						try { form.BeginInvoke(new Action(delegate { ok = true; })); } catch { }
+						System.Threading.Thread.Sleep(1000);
+						string forms = "";
+						try { foreach (Form fm in Application.OpenForms) forms += "[" + fm.GetType().Name + ": " + fm.Text + "] "; } catch { }
+						StartLog("watchdog +" + s2 + "s uiResponsive=" + ok + " forms=" + forms);
+					}, null, s2 * 1000, System.Threading.Timeout.Infinite));
+				}
+				core.RunProgram(form);
+				StartLog("RunProgram returned  " + CoreState());
+				LogLater();
+			}
+			finally { Starting = false; }
+		}
+
+		private static void LogLater()
+		{
+			int[] secs = { 2, 5, 10 };
+			foreach (int sc in secs)
+			{
+				int s2 = sc; System.Windows.Forms.Timer tm = new System.Windows.Forms.Timer(); tm.Interval = s2 * 1000;
+				tm.Tick += delegate { tm.Stop(); tm.Dispose(); StartLog("+" + s2 + "s  " + CoreState()); };
+				tm.Start();
+			}
 		}
 
 		private static void OnConnect()
@@ -176,10 +307,11 @@ namespace LaserGRBL
 
 			RailLine("EDIT");
 			Tool("copy", "Duplicate", delegate { PlatePanel.Duplicate(); }, "Make copies of the design in a row (also: right-click the design)");
+			btnGroup = Tool("layers", "Group", delegate { PlatePanel.ToggleGroup(); Refresh(); }, "Group the images, text and work material so they move together (click again to ungroup)");
 			Tool("lines", "Line spacing", delegate { ShowDesignTab("spacing"); }, "Preview the engraving as scan lines");
 
 			RailLine("LASER");
-			btnFocus = Tool("focus", "Focus beam", delegate { LaserExtras.ToggleFocus(); ShowTab(false); Refresh(); }, "Turn a weak beam on or off so you can see where the laser will burn. Its power is on the Machine tab.");
+			btnFocus = Tool("focus", "Focus beam", delegate { ShowTab(false); LaserExtras.ToggleFocus(); Refresh(); }, "Turn a weak beam on or off so you can see where the laser will burn. Its power is on the Machine tab.");
 			btnTrace = Tool("trace", "Trace edge", delegate { LaserExtras.TraceMaterial(); }, "Move the weak beam around the edge of your material");
 			Tool("home", "Recall area", delegate { LaserExtras.RecallSavedArea(); }, "After a restart: put the head on the bottom-left corner and restore the saved work area");
 		}
@@ -235,7 +367,7 @@ namespace LaserGRBL
 		{
 			designTab = design;
 			if (side != null) side.Visible = design;
-			if (machine != null) machine.Visible = !design;
+			if (machine != null) { machine.Visible = !design; if (!design) { Panel mp = machine as Panel; if (mp != null) mp.AutoScrollPosition = new Point(0, 0); } }
 			if (tabDesign != null) { tabDesign.Active = design; tabMachine.Active = !design; tabDesign.Invalidate(); tabMachine.Invalidate(); }
 		}
 
@@ -330,6 +462,7 @@ namespace LaserGRBL
 				int w = (core.InProgram && target > 0) ? (int)((long)progress.Width * Math.Min(done, target) / target) : 0;
 				if (progressFill.Width != w) progressFill.Width = w;
 
+				btnGroup.Set("layers", PlatePanel.Grouped ? "Ungroup" : "Group", "", PlatePanel.Grouped);
 				btnFocus.Set("focus", LaserExtras.FocusIsOn ? "Beam ON" : "Focus beam", "", LaserExtras.FocusIsOn);
 				btnTrace.Enabled = WorkMaterial.Has;
 
