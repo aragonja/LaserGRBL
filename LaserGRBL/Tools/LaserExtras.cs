@@ -375,6 +375,17 @@ namespace LaserGRBL
 		{
 			get { return (lblPad != null ? lblPad.Text : "Gamepad: looking...") + "   |   D-pad step: " + dpadStep.ToString("0.#", CultureInfo.InvariantCulture) + " mm"; }
 		}
+		internal static bool PadConnected { get { return lblPad != null && lblPad.Text.StartsWith("Gamepad: connected"); } }
+		internal static string PadShort
+		{
+			get
+			{
+				string t = lblPad != null ? lblPad.Text : "";
+				if (PadConnected) return "Gamepad connected  \u00B7  " + t.Substring("Gamepad: connected".Length).Trim(' ', '\u00B7') + "  \u00B7  D-pad step " + dpadStep.ToString("0.#", CultureInfo.InvariantCulture) + " mm";
+				if (t.Contains("not found")) return "Gamepad not found - press a button on it";
+				return t.Length == 0 ? "Gamepad: looking..." : t;
+			}
+		}
 		internal const string PadHelp = "Gamepad:  A zero / next corner   Y set origin   B go to zero   X focus   LB/RB speed   LT precise   RT turbo";
 
 		private static readonly List<KeyValuePair<Label, ToolStripItem>> mirrors = new List<KeyValuePair<Label, ToolStripItem>>();

@@ -1259,6 +1259,63 @@ namespace LaserGRBL
 			return new PointF(n.X + up.X * 28, n.Y - up.Y * 28);
 		}
 
+		// gamepad status (green connected / red not found) and a picture of what each button does
+		private void DrawPadHud(Graphics g)
+		{
+			bool on = LaserExtras.PadConnected;
+			Color sc = on ? Color.FromArgb(60, 205, 105) : Color.FromArgb(240, 90, 90);
+			float y1 = canvas.Height - 84, y2 = canvas.Height - 60;
+			System.Drawing.Drawing2D.SmoothingMode old = g.SmoothingMode;
+			g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+			using (Brush sb = new SolidBrush(sc))
+			using (Font bf = new Font(Font, FontStyle.Bold))
+			{
+				g.FillEllipse(sb, 8, y1 + 3, 12, 12);
+				g.DrawString(LaserExtras.PadShort, bf, sb, 26, y1);
+			}
+			float x = 8;
+			PadBadge(g, ref x, y2, "A", Color.FromArgb(72, 190, 90), "zero / next corner", on);
+			PadBadge(g, ref x, y2, "B", Color.FromArgb(226, 76, 76), "go to zero", on);
+			PadBadge(g, ref x, y2, "X", Color.FromArgb(70, 130, 225), "focus", on);
+			PadBadge(g, ref x, y2, "Y", Color.FromArgb(232, 192, 40), "set origin", on);
+			PadKey(g, ref x, y2, "LB", null, on); PadKey(g, ref x, y2, "RB", "speed", on);
+			PadKey(g, ref x, y2, "LT", "precise", on);
+			PadKey(g, ref x, y2, "RT", "turbo", on);
+			g.SmoothingMode = old;
+		}
+
+		private void PadBadge(Graphics g, ref float x, float y, string letter, Color col, string label, bool on)
+		{
+			using (Brush b = new SolidBrush(Color.FromArgb(on ? 255 : 120, col)))
+				g.FillEllipse(b, x, y, 19, 19);
+			using (Font bf = new Font(Font, FontStyle.Bold))
+			{
+				SizeF ls = g.MeasureString(letter, bf);
+				g.DrawString(letter, bf, Brushes.White, x + (19 - ls.Width) / 2f + 1, y + (19 - ls.Height) / 2f + 1);
+			}
+			x += 24;
+			g.DrawString(label, Font, textBrush, x, y + 2);
+			x += g.MeasureString(label, Font).Width + 12;
+		}
+
+		private void PadKey(Graphics g, ref float x, float y, string key, string label, bool on)
+		{
+			using (Font bf = new Font(Font, FontStyle.Bold))
+			{
+				float w = g.MeasureString(key, bf).Width + 6;
+				RectangleF r = new RectangleF(x, y, w, 19);
+				using (Brush b = new SolidBrush(Color.FromArgb(on ? 255 : 150, Theme.Card))) g.FillRectangle(b, r);
+				using (Pen pn = new Pen(Theme.Border)) g.DrawRectangle(pn, r.X, r.Y, r.Width, r.Height);
+				g.DrawString(key, bf, textBrush, x + 3, y + 2);
+				x += w + 4;
+			}
+			if (label != null)
+			{
+				g.DrawString(label, Font, textBrush, x, y + 2);
+				x += g.MeasureString(label, Font).Width + 12;
+			}
+		}
+
 		private void DrawBmp(Graphics g, Bitmap bmp, RectangleF rc, float ang, bool fh, bool fv)
 		{
 			PointF cs0 = ToScr(rc.X + rc.Width / 2, rc.Y + rc.Height / 2);
@@ -1386,8 +1443,7 @@ namespace LaserGRBL
 			// readout
 			GPoint hmp = core.MachinePosition;
 			string hud = string.Format(CultureInfo.InvariantCulture, "Head  X {0:0.0}  Y {1:0.0}  (work)    machine X {2:0.0}  Y {3:0.0}    {4}", wp.X, wp.Y, hmp.X, hmp.Y, core.MachineStatus);
-			g.DrawString(LaserExtras.PadHelp, Font, hudBrush, 8, canvas.Height - 76);
-			g.DrawString(LaserExtras.PadStatus, Font, hudBrush, 8, canvas.Height - 57);
+			DrawPadHud(g);
 			g.DrawString(hud, Font, hudBrush, 8, canvas.Height - 38);
 			g.DrawString(WorkArea.Calibrated ? "Scroll = zoom, middle-drag = pan, Home = reset view. Double-click an empty spot to move the head there (laser off). Click an item then Delete / arrows." : "Calibrate the work area to enable click-to-move.", Font, hudBrush, 8, canvas.Height - 20);
 		}
