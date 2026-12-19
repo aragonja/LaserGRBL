@@ -5,6 +5,7 @@
 // Everything here is additive: MainForm only calls LaserExtras.Attach(...) once.
 
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -85,9 +86,6 @@ namespace LaserGRBL
 			tbFocus.Size = new Size(110, 22);
 			tbFocus.BackColor = bar.BackColor;
 			tbFocus.ValueChanged += delegate { UpdateFocusLabel(); if (focusOn) SendFocusPower(); };
-			ToolStripControlHost tbHost = new ToolStripControlHost(tbFocus);
-			tbHost.AutoSize = false;
-			tbHost.Size = new Size(200, 24);
 
 			lblFocus = new ToolStripLabel();
 
@@ -96,8 +94,6 @@ namespace LaserGRBL
 			tbPower.Minimum = 10; tbPower.Maximum = 200; tbPower.Value = 100; tbPower.TickStyle = TickStyle.None; tbPower.AutoSize = false;
 			tbPower.Size = new Size(190, 22); tbPower.BackColor = bar.BackColor; tbPower.SmallChange = 1; tbPower.LargeChange = 10;
 			tbPower.ValueChanged += delegate { if (!powerSyncing) { core.TOverrideS = tbPower.Value; RefreshPower(); } };
-			ToolStripControlHost tbPowerHost = new ToolStripControlHost(tbPower);
-			tbPowerHost.AutoSize = false; tbPowerHost.Size = new Size(200, 24);
 			lblPower = new ToolStripLabel("Power override: 100%");
 			ToolStripButton btnPower100 = new ToolStripButton("Reset power to 100%");
 			btnPower100.DisplayStyle = ToolStripItemDisplayStyle.Text;
@@ -153,9 +149,9 @@ namespace LaserGRBL
 			ToolStripLabel lblPadHelp2 = new ToolStripLabel("X focus  LB/RB speed  LT precise  RT turbo");
 
 			bar.Items.AddRange(new ToolStripItem[] {
-				Heading("FOCUS BEAM POWER"), tbHost, lblFocus,
+				Heading("FOCUS BEAM POWER"), lblFocus,
 				new ToolStripSeparator(),
-				Heading("JOB POWER OVERRIDE"), tbPowerHost, lblPower, btnPower100,
+				Heading("JOB POWER OVERRIDE"), lblPower, btnPower100,
 				new ToolStripSeparator(),
 				Heading("WORK AREA"), ddCal, btnSafe, btnOrigin, lblArea,
 				new ToolStripSeparator(),
@@ -375,6 +371,105 @@ namespace LaserGRBL
 
 		// After a restart: the head sits on the outer bottom-left corner; the saved size is rebuilt from there.
 		// hands the machine panel to the workbench's sidebar
+		internal static string PadStatus
+		{
+			get { return (lblPad != null ? lblPad.Text : "Gamepad: looking...") + "   |   D-pad step: " + dpadStep.ToString("0.#", CultureInfo.InvariantCulture) + " mm"; }
+		}
+		internal const string PadHelp = "Gamepad:  A zero / next corner   Y set origin   B go to zero   X focus   LB/RB speed   LT precise   RT turbo";
+
+		private static readonly List<KeyValuePair<Label, ToolStripItem>> mirrors = new List<KeyValuePair<Label, ToolStripItem>>();
+		private static TileButton mpFocus;
+		private static readonly List<TileButton> stepChips = new List<TileButton>();
+
+		private static void MHead(Panel p, ref int y, string text, string icon)
+		{
+			if (y > 8) y += 12;
+			IconHeading h = new IconHeading(icon, text); h.Location = new Point(8, y); h.Size = new Size(300, 34); p.Controls.Add(h); y += 44;
+		}
+		private static TileButton MBtn(Panel p, ref int y, string icon, string text, int col, int cols, Action a, string kind)
+		{
+			int w = cols == 1 ? 300 : 146;
+			TileButton b = new TileButton(); b.Compact = true; b.Icon = icon; b.Text = text; b.Kind = kind; b.Size = new Size(w, 44); b.Location = new Point(8 + col * 154, y);
+			b.Click += delegate { try { a(); } catch { } };
+			p.Controls.Add(b); if (col == cols - 1) y += 50; return b;
+		}
+		private static Label MMirror(Panel p, ref int y, ToolStripItem src, int h)
+		{
+			Label l = new Label(); l.Tag = "dim"; l.Location = new Point(8, y); l.Size = new Size(300, h); l.Text = src.Text;
+			p.Controls.Add(l); mirrors.Add(new KeyValuePair<Label, ToolStripItem>(l, src)); y += h + 4; return l;
+		}
+		private static Label MText(Panel p, ref int y, string text, int h, bool dim)
+		{
+			Label l = new Label(); if (dim) l.Tag = "dim"; l.Location = new Point(8, y); l.Size = new Size(300, h); l.Text = text; p.Controls.Add(l); y += h + 4; return l;
+		}
+
+		// the Machine tab: big labelled buttons and sliders (replaces the old tool strip)
+		internal static Control BuildMachinePanel()
+		{
+			if (bar == null) return null;
+			if (bar.Parent != null) bar.Parent.Controls.Remove(bar);
+			if (consolePanel != null) consolePanel.Visible = true;
+			Panel p = new Panel(); p.Name = "roomy"; p.AutoScroll = true; p.Dock = DockStyle.Fill;
+			bar.Visible = false; bar.Dock = DockStyle.None; p.Controls.Add(bar);   // kept (hidden) because the status code still writes to its labels
+			int y = 8;
+
+			MHead(p, ref y, "FOCUS BEAM", "focus");
+			mpFocus = MBtn(p, ref y, "focus", "Focus beam", 0, 1, delegate { ToggleFocus(); }, "");
+			MText(p, ref y, "Beam power", 22, false);
+			tbFocus.Location = new Point(8, y); tbFocus.Size = new Size(300, 36); p.Controls.Add(tbFocus); y += 40;
+			MMirror(p, ref y, lblFocus, 22);
+
+			MHead(p, ref y, "JOB POWER", "sun");
+			MText(p, ref y, "Scales the power of the running job.", 22, true);
+			tbPower.Location = new Point(8, y); tbPower.Size = new Size(300, 36); p.Controls.Add(tbPower); y += 40;
+			MMirror(p, ref y, lblPower, 22);
+			MBtn(p, ref y, "rotate", "Reset to 100%", 0, 1, delegate { core.TOverrideS = 100; RefreshPower(); }, "");
+
+			MHead(p, ref y, "WORK AREA", "grid");
+			MMirror(p, ref y, lblArea, 44);
+			MBtn(p, ref y, "grid", "Calibrate: type corners", 0, 2, delegate { WorkAreaForm.Open(mainForm, core, false); }, "");
+			MBtn(p, ref y, "keyboard", "Calibrate: gamepad guided", 1, 2, delegate { WorkAreaForm.Open(mainForm, core, true); }, "");
+			MBtn(p, ref y, "home", "Recall saved area", 0, 2, delegate { RecallSavedArea(); }, "");
+			MBtn(p, ref y, "check", "Origin at safe corner", 1, 2, delegate { SetOriginAtSafeCorner(); }, "");
+			MBtn(p, ref y, "plus", "Set work origin here", 0, 2, delegate { if (core.CanDoZeroing) core.SetNewZero(); }, "");
+			MBtn(p, ref y, "trace", "Trace material edge", 1, 2, delegate { TraceMaterial(); }, "");
+
+			MHead(p, ref y, "GAMEPAD", "keyboard");
+			MText(p, ref y, "D-pad step (one tap moves this far, hold to keep moving)", 40, true);
+			stepChips.Clear();
+			float[] vals = { 0.1f, 0.5f, 1f, 2f, 5f, 10f, 25f };
+			for (int i = 0; i < vals.Length; i++)
+			{
+				float v = vals[i];
+				TileButton c = new TileButton(); c.Compact = false; c.Text = v.ToString("0.#", CultureInfo.InvariantCulture); c.Tag = v; c.Size = new Size(40, 40); c.Location = new Point(8 + i * 43, y);
+				c.Click += delegate { SetDpadStep(v); };
+				p.Controls.Add(c); stepChips.Add(c);
+			}
+			y += 46;
+			MText(p, ref y, "Steps are in mm. The gamepad status and button guide are shown at the bottom left of the plate.", 60, true);
+
+			System.Windows.Forms.Timer mt = new System.Windows.Forms.Timer(); mt.Interval = 400;
+			mt.Tick += delegate { RefreshMachinePanel(); };
+			mt.Start();
+			return p;
+		}
+
+		private static void RefreshMachinePanel()
+		{
+			try
+			{
+				foreach (KeyValuePair<Label, ToolStripItem> m in mirrors)
+				{
+					if (m.Key.Text != m.Value.Text) m.Key.Text = m.Value.Text;
+					Color fc = m.Value.ForeColor;
+					m.Key.ForeColor = fc == Color.Red ? Theme.Danger : Theme.Dim;
+				}
+				if (mpFocus != null) mpFocus.Set("focus", focusOn ? btnFocus.Text : "Focus beam", focusOn ? "danger" : "", false);
+				foreach (TileButton c in stepChips) { bool act = Math.Abs((float)c.Tag - dpadStep) < 0.001f; if (c.Active != act) { c.Active = act; c.Invalidate(); } }
+			}
+			catch { }
+		}
+
 		internal static ToolStrip ReleaseBar()
 		{
 			if (bar == null) return null;

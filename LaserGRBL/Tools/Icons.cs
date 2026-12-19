@@ -200,9 +200,11 @@ namespace LaserGRBL
 		public string Icon = "";
 		public bool Stacked;
 		public bool Active;
+		public bool Compact;   // smaller icon and text that wraps to two lines (for narrow buttons in the settings column)
 		public string Kind = "";   // "", "primary", "danger"
 		private bool hover, down;
 		private static readonly Font StackFont = new Font("Segoe UI Semibold", 9.5f);
+		private static readonly Font CompactFont = new Font("Segoe UI Semibold", 9.5f);
 		private static readonly Font InlineFont = new Font("Segoe UI Semibold", 10.5f);
 
 		public TileButton()
@@ -256,8 +258,14 @@ namespace LaserGRBL
 			}
 			else
 			{
-				float isz = Math.Min(26f, Height - 14f);
-				if (string.IsNullOrEmpty(Icon))
+				float isz = Math.Min(Compact ? 20f : 26f, Height - 14f);
+				if (Compact && !string.IsNullOrEmpty(Icon) && label.Length > 0)
+				{
+					UiIcons.Draw(g, Icon, new RectangleF(10f, (Height - isz) / 2f, isz, isz), ic, 2f);
+					TextRenderer.DrawText(g, label, CompactFont, new Rectangle(36, 2, Width - 40, Height - 4), fg,
+						TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+				}
+				else if (string.IsNullOrEmpty(Icon))
 					TextRenderer.DrawText(g, label, InlineFont, new Rectangle(0, 0, Width, Height), fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
 				else if (label.Length == 0) UiIcons.Draw(g, Icon, new RectangleF((Width - isz) / 2f, (Height - isz) / 2f, isz, isz), ic, 2f);
 				else
@@ -280,6 +288,27 @@ namespace LaserGRBL
 			p.AddArc(r.X, r.Y, d, d, 180, 90); p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
 			p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
 			p.CloseFigure(); return p;
+		}
+	}
+
+	// a section heading with an icon and an underline, drawn in the current theme
+	internal class IconHeading : Control
+	{
+		public string Icon = "";
+		public IconHeading(string icon, string text)
+		{
+			Icon = icon; Text = text; Height = 34;
+			SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+			Theme.Changed += delegate { Invalidate(); };
+		}
+		protected override void OnPaint(PaintEventArgs e)
+		{
+			Graphics g = e.Graphics;
+			g.Clear(Parent != null ? Parent.BackColor : Theme.Panel);
+			g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+			UiIcons.Draw(g, Icon, new RectangleF(2f, 4f, 22f, 22f), Theme.Accent, 2f);
+			TextRenderer.DrawText(g, Text, Theme.RBold, new Rectangle(32, 2, Width - 34, 26), Theme.Accent, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+			using (Pen p = new Pen(Theme.Border)) g.DrawLine(p, 0, Height - 3, Width, Height - 3);
 		}
 	}
 }

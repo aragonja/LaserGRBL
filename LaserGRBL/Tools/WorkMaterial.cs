@@ -76,6 +76,18 @@ namespace LaserGRBL
 		}
 		public static void Commit() { Save(); }
 
+		// change the size of the outline, keeping its centre where it is (machine mm)
+		public static void Resize(float newW, float newH)
+		{
+			if (pts.Count < 3 || newW < 1 || newH < 1) return;
+			float x0 = float.MaxValue, y0 = float.MaxValue, x1 = float.MinValue, y1 = float.MinValue;
+			foreach (PointF p in pts) { x0 = Math.Min(x0, p.X); y0 = Math.Min(y0, p.Y); x1 = Math.Max(x1, p.X); y1 = Math.Max(y1, p.Y); }
+			float bw = x1 - x0, bh = y1 - y0; if (bw < 0.001f || bh < 0.001f) return;
+			float cx = (x0 + x1) / 2f, cy = (y0 + y1) / 2f, sx = newW / bw, sy = newH / bh;
+			for (int i = 0; i < pts.Count; i++) pts[i] = new PointF(cx + (pts[i].X - cx) * sx, cy + (pts[i].Y - cy) * sy);
+			Tie(); Raise();
+		}
+
 		// the outline belongs to the plate: remember it relative to the plate's corner, so it follows the plate
 		private static void Tie()
 		{

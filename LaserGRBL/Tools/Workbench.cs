@@ -21,7 +21,7 @@ namespace LaserGRBL
 		private static Label lblTitle, lblLayers;
 		private static ListBox objects;
 		private static Panel side;
-		private static ToolStrip machine;
+		private static Control machine;
 		private static System.Windows.Forms.Timer tick;
 		private static readonly ToolTip tips = new ToolTip();
 		private static string signature = "";
@@ -166,7 +166,7 @@ namespace LaserGRBL
 			rail = new Panel(); rail.Dock = DockStyle.Left; rail.Width = 112; rail.AutoScroll = true;
 			ry = 8;
 			Label h = new Label(); h.Text = "ADD"; h.Tag = "h"; h.Location = new Point(8, ry); h.Size = new Size(96, 20); h.TextAlign = ContentAlignment.MiddleCenter; rail.Controls.Add(h); ry += 24;
-			Tool("image", "Image", delegate { core.OpenFile(); }, "Open a picture or a laser file and place it on the plate");
+			Tool("image", "Image", delegate { PlatePanel.BeginAdd(); core.OpenFile(); }, "Add a picture or a laser file to the plate (your other designs stay)");
 			Tool("text", "Text", delegate { TextForm.Open(form, core); }, "Add text with a font of your choice");
 			TileButton bm = Tool("board", "Material", null, "Draw the piece of wood or material you are engraving on");
 			ContextMenuStrip mm = new ContextMenuStrip(); mm.Font = new Font("Segoe UI", 11f);
@@ -179,7 +179,7 @@ namespace LaserGRBL
 			Tool("lines", "Line spacing", delegate { ShowDesignTab("spacing"); }, "Preview the engraving as scan lines");
 
 			RailLine("LASER");
-			btnFocus = Tool("focus", "Focus beam", delegate { LaserExtras.ToggleFocus(); Refresh(); }, "Turn a weak beam on or off so you can see where the laser will burn. Its power is on the Machine tab.");
+			btnFocus = Tool("focus", "Focus beam", delegate { LaserExtras.ToggleFocus(); ShowTab(false); Refresh(); }, "Turn a weak beam on or off so you can see where the laser will burn. Its power is on the Machine tab.");
 			btnTrace = Tool("trace", "Trace edge", delegate { LaserExtras.TraceMaterial(); }, "Move the weak beam around the edge of your material");
 			Tool("home", "Recall area", delegate { LaserExtras.RecallSavedArea(); }, "After a restart: put the head on the bottom-left corner and restore the saved work area");
 		}
@@ -211,7 +211,7 @@ namespace LaserGRBL
 			objects = new ListBox(); objects.Dock = DockStyle.Top; objects.Height = 184; objects.DrawMode = DrawMode.OwnerDrawFixed; objects.ItemHeight = 58; objects.IntegralHeight = false;
 			objects.DrawItem += DrawObject; objects.MouseDown += ObjectsMouse;
 			rightTabs = new Panel(); rightTabs.Dock = DockStyle.Top; rightTabs.Height = 58;
-			tabDesign = IB("pen", "Design", 158, 44, false, delegate { ShowTab(true); }, "Size, position, rotation and job options"); tabDesign.Location = new Point(10, 8);
+			tabDesign = IB("pen", "Design", 158, 44, false, delegate { ShowTab(true); RestoreSection(); }, "Size, position, rotation and job options"); tabDesign.Location = new Point(10, 8);
 			tabMachine = IB("gear", "Machine", 158, 44, false, delegate { ShowTab(false); }, "Focus beam, power, work area and gamepad"); tabMachine.Location = new Point(176, 8);
 			rightTabs.Controls.AddRange(new Control[] { tabDesign, tabMachine });
 			rightBody = new Panel(); rightBody.Dock = DockStyle.Fill; rightBody.Padding = new Padding(6, 0, 0, 0);
@@ -219,9 +219,16 @@ namespace LaserGRBL
 			right.Controls.Add(rightBody); right.Controls.Add(rightTabs); right.Controls.Add(objects); right.Controls.Add(lblLayers);
 
 			side = PlatePanel.DetachSide();
-			machine = LaserExtras.ReleaseBar();
+			machine = LaserExtras.BuildMachinePanel();
 			if (side != null) { side.Dock = DockStyle.Fill; rightBody.Controls.Add(side); }
-			if (machine != null) { machine.Dock = DockStyle.Fill; machine.Visible = false; machine.Renderer = new ThemedStripRenderer(); machine.GripStyle = ToolStripGripStyle.Hidden; rightBody.Controls.Add(machine); }
+			if (machine != null) { machine.Dock = DockStyle.Fill; machine.Visible = false; rightBody.Controls.Add(machine); }
+		}
+
+		// back to the normal settings for whatever is selected (undoes a single-section view such as Line spacing)
+		private static void RestoreSection()
+		{
+			string k = PlatePanel.SelectedKind;
+			PlatePanel.ShowSection(k == "material" ? "material" : (PlatePanel.HasDesign ? "design" : "intro"));
 		}
 
 		private static void ShowTab(bool design)
@@ -267,12 +274,12 @@ namespace LaserGRBL
 			if (k.StartsWith("design:"))
 			{
 				int di; int.TryParse(k.Substring(7), out di);
-				PlatePanel.SelectKind("design"); PlatePanel.SelectItem(di);
+				PlatePanel.SelectKind("design"); PlatePanel.SelectItem(di); ShowTab(true); RestoreSection();
 				if (e.X > objects.Width - 56) PlatePanel.DeleteSelected();
 				if (!PlatePanel.IsOn) PlatePanel.Toggle();
 				Refresh(); return;
 			}
-			PlatePanel.SelectKind(k == "plate" ? "" : k);
+			PlatePanel.SelectKind(k == "plate" ? "" : k); ShowTab(true); RestoreSection();
 			if (k != "plate" && e.X > objects.Width - 56) PlatePanel.DeleteSelected();
 			if (!PlatePanel.IsOn) PlatePanel.Toggle();
 			Refresh();

@@ -236,6 +236,7 @@ namespace LaserGRBL
 
 				string path = Path.Combine(Path.GetTempPath(), "text_job.nc");
 				File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+				PlatePanel.BeginAdd();
 				core.OpenFile(path);
 				DialogResult = DialogResult.OK;
 				Close();

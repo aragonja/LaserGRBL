@@ -160,16 +160,24 @@ namespace LaserGRBL.RasterConverter
 
 		private static Image CreatePaper(Image img)
 		{
-			Image newimage = new Bitmap(img.Width + 6, img.Height + 6);
-			using (Graphics g = Graphics.FromImage(newimage))
+			try
 			{
-				g.Clear(Color.Transparent);
-				g.FillRectangle(Brushes.Gray, 6, 6, img.Width + 2, img.Height + 2); //ombra
-				g.FillRectangle(Brushes.White, 0, 0, img.Width + 2, img.Height + 2); //pagina
-				g.DrawRectangle(Pens.LightGray, 0, 0, img.Width + 1, img.Height + 1); //bordo
-				g.DrawImage(img, 1, 1); //disegno
+				Image newimage = new Bitmap(img.Width + 6, img.Height + 6);
+				using (Graphics g = Graphics.FromImage(newimage))
+				{
+					g.Clear(Color.Transparent);
+					g.FillRectangle(Brushes.Gray, 6, 6, img.Width + 2, img.Height + 2); //ombra
+					g.FillRectangle(Brushes.White, 0, 0, img.Width + 2, img.Height + 2); //pagina
+					g.DrawRectangle(Pens.LightGray, 0, 0, img.Width + 1, img.Height + 1); //bordo
+					g.DrawImage(img, 1, 1); //disegno
+				}
+				return newimage;
 			}
-			return newimage;
+			catch (Exception)
+			{
+				// preview image was disposed/replaced mid-update or is too large to copy: show a blank page instead of crashing
+				return new Bitmap(8, 8);
+			}
 		}
 
 		void WTTick(object sender, EventArgs e)
